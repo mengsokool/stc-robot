@@ -14,8 +14,8 @@ export interface AudioRecorderOptions {
    * How the mic behaves while the agent is speaking (see setAgentSpeaking):
    * - "normal": same rules as when the agent is silent (any detected speech is sent and can interrupt)
    * - "strict": only loud, sustained speech gets through, so a visitor right at the device can
-   *   interrupt but voices further away cannot (default)
-   * - "off": the mic is not sent at all while the agent speaks
+   *   interrupt but voices further away cannot
+   * - "off": the mic is not sent at all while the agent speaks (default)
    */
   bargeIn?: BargeInMode;
   /** Minimum RMS (0..1) to count as barge-in speech in "strict" mode. */
@@ -50,7 +50,7 @@ export class AudioRecorder {
   private consecutiveSpeechFrames = 0;
   private readonly MAX_PREROLL_CHUNKS = 8; // ~170ms pre-roll lookahead buffer
   private isMuted = false;
-  private bargeIn: BargeInMode = "strict";
+  private bargeIn: BargeInMode = "off";
   private bargeInMinRms = DEFAULT_BARGE_IN_MIN_RMS;
   private isAgentSpeaking = false;
 
@@ -86,7 +86,7 @@ export class AudioRecorder {
       this.onSpeechStart = options.onSpeechStart;
       this.onSpeechEnd = options.onSpeechEnd;
       this.onDuckingStats = options.onDuckingStats;
-      this.bargeIn = options.bargeIn ?? "strict";
+      this.bargeIn = options.bargeIn ?? "off";
       this.bargeInMinRms = options.bargeInMinRms ?? DEFAULT_BARGE_IN_MIN_RMS;
     }
   }
@@ -146,11 +146,9 @@ export class AudioRecorder {
         return;
       }
       if (this.isAgentSpeaking && this.bargeIn === "off") {
-        // Half-duplex: drop the mic entirely while the agent talks.
-        if (this.isSpeechActiveState) {
-          this.isSpeechActiveState = false;
-          this.onSpeechEnd?.();
-        }
+        // Half-duplex: drop the mic entirely while the agent talks. Reset quietly: firing
+        // onSpeechEnd here would signal a user turn and cut the agent's reply.
+        this.isSpeechActiveState = false;
         this.isStreamingTurn = false;
         this.preRollBuffer = [];
         this.currentGain = 0;

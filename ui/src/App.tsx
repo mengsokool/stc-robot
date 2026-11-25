@@ -63,8 +63,20 @@ export function App() {
     return () => clearTimeout(timer);
   }, [live.lastError]);
 
+  // Playback flickers to "idle" between the first audio chunks of a reply; only show
+  // "your turn" once the agent has been quiet for a moment, so the cue doesn't blink.
+  const [shownOrbState, setShownOrbState] = useState(live.orbState);
+  useEffect(() => {
+    if (live.orbState !== "idle") {
+      setShownOrbState(live.orbState);
+      return;
+    }
+    const timer = setTimeout(() => setShownOrbState("idle"), 600);
+    return () => clearTimeout(timer);
+  }, [live.orbState]);
+
   const inConversation = live.isConnected || live.isConnecting;
-  const status = live.isConnecting ? STATUS_TEXT.connecting : STATUS_TEXT[live.orbState];
+  const status = live.isConnecting ? STATUS_TEXT.connecting : STATUS_TEXT[shownOrbState];
   const level = Math.min(1, Math.max(live.audioVolumes.output, live.audioVolumes.input * 0.6));
 
   const onScreenTap = () => {
@@ -81,10 +93,10 @@ export function App() {
           onClick={(e) => {
             e.stopPropagation();
             // Tap anywhere to cut a long answer short.
-            if (live.orbState === "speaking") live.interrupt();
+            if (shownOrbState === "speaking") live.interrupt();
           }}
         >
-          <div className="orb" data-state={live.isConnecting ? "connecting" : live.orbState}
+          <div className="orb" data-state={live.isConnecting ? "connecting" : shownOrbState}
             style={{ "--level": level } as React.CSSProperties} />
           <h1 className="talk__name">{settings?.agentName ?? "เจ้าหน้าที่ประชาสัมพันธ์"}</h1>
           <p className="talk__status">{status}</p>

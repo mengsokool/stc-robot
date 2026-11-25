@@ -25,9 +25,9 @@ export interface UseStcLiveOptions {
   kioskToken?: string;
   autoPresence?: boolean;
   /**
-   * How easily speech interrupts the agent. "strict" (default) suits kiosks in busy places:
-   * Gemini's voice detection is less sensitive and, while the agent talks, the mic only passes
-   * loud sustained speech from someone at the device. "off" never interrupts the agent.
+   * How easily speech interrupts the agent. "off" (default): the agent always finishes its
+   * reply and the mic pauses while it talks; stop it with interrupt(). "strict": only loud,
+   * sustained speech from someone at the device interrupts. "normal": any speech interrupts.
    */
   bargeIn?: BargeInMode;
   /** Mic RMS (0..1) needed to interrupt in "strict" mode; raise it if nearby voices still cut in. */
@@ -92,7 +92,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
     disabledTools,
     kioskToken,
     autoPresence = false,
-    bargeIn = "strict",
+    bargeIn = "off",
     bargeInMinRms,
   } = options;
   const [lastError, setLastError] = useState<string | null>(null);
@@ -442,6 +442,10 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
         },
         onSpeechEnd: () => {
           // High-speed Turn Completion: notify Gemini Live to evaluate and speak immediately!
+          // Never while the agent is replying: a clientContent message makes Gemini drop the
+          // reply in progress (verified against the Live API), so background chatter that
+          // goes quiet would cut the agent off. Gemini's own VAD ends turns in that case.
+          if (agentTurnActiveRef.current || agentPlayingRef.current) return;
           if (clientRef.current) {
             clientRef.current.sendClientTurnComplete();
             setOrbState("thinking");
