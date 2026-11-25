@@ -22,16 +22,23 @@ Chromium kiosk (ui/)  ──WebSocket /ws──►  daemon (Python, FastAPI)  �
 Raspberry Pi OS Bookworm (64-bit, desktop) + กล้อง (Pi Camera หรือ USB) + ไมค์/ลำโพง
 
 ```bash
-git clone <repo> ~/stc-robot && cd ~/stc-robot
-bash deploy/install.sh
-nano config.toml          # ใส่ stc_link.kiosk_token
+gh repo clone mengsokool/stc-robot ~/stc-robot && cd ~/stc-robot   # หรือ git clone
+STC_KIOSK_TOKEN='<ลิงก์ Kiosk URL ทั้งลิงก์>' bash deploy/install.sh
 sudo reboot
 ```
 
-`kiosk_token` คือท่อนท้ายของลิงก์ "แชร์ Kiosk URL" ใน STC Link (`/kiosk/<token>`)
+ลิงก์ Kiosk URL อยู่ที่ STC Link → Agent → Live → "แชร์ Kiosk URL" (ใส่ทั้งลิงก์หรือเฉพาะท่อนหลัง
+`/kiosk/` ก็ได้) หรือแก้ `kiosk_token` ใน `config.toml` เองทีหลัง แล้ว `sudo systemctl restart stc-robot`
 
-ถ้า Pi ไม่มี Node 20+ ให้ build UI บน PC (`cd ui && pnpm install && pnpm build`) แล้วคัดลอก
-`ui/dist` ไปไว้ที่ Pi ก่อนรัน `install.sh`
+สคริปต์ติดตั้ง Python venv, โมเดลตรวจหน้า, build UI ด้วย Node 18 จาก apt, systemd service
+และตั้งให้ Chromium เปิดแบบเต็มจออัตโนมัติหลังล็อกอิน (ต้องตั้ง Pi ให้ auto-login เข้า desktop
+ใน `raspi-config` → System Options → Boot / Auto Login)
+
+## อัปเดต
+
+```bash
+cd ~/stc-robot && bash deploy/update.sh   # git pull, build, restart daemon และ Chromium
+```
 
 ## ใส่โปสเตอร์
 

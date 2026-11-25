@@ -13,21 +13,29 @@ done
 BROWSER="$(command -v chromium || command -v chromium-browser)"
 PROFILE="${HOME}/.cache/stc-robot-kiosk"
 
-# Clear the "Chromium didn't shut down correctly" flag after power cuts.
-sed -i 's/"exited_cleanly":false/"exited_cleanly":true/; s/"exit_type":"Crashed"/"exit_type":"Normal"/' \
-  "${PROFILE}/Default/Preferences" 2>/dev/null || true
+# One kiosk at a time, even if the autostart fires twice.
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/stc-robot-kiosk.lock"
+flock -n 9 || exit 0
 
-exec "${BROWSER}" \
-  --user-data-dir="${PROFILE}" \
-  --kiosk "${URL}" \
-  --noerrdialogs \
-  --disable-infobars \
-  --disable-session-crashed-bubble \
-  --disable-features=Translate \
-  --overscroll-history-navigation=0 \
-  --disable-pinch \
-  --check-for-update-interval=31536000 \
-  --autoplay-policy=no-user-gesture-required \
-  --use-fake-ui-for-media-stream
-# --autoplay-policy: the agent must speak without a tap first.
-# --use-fake-ui-for-media-stream: auto-allows the microphone prompt for this local page.
+# Relaunch Chromium whenever it exits (crash, or deploy/update.sh reloading the UI).
+while true; do
+  # Clear the "Chromium didn't shut down correctly" flag after power cuts.
+  sed -i 's/"exited_cleanly":false/"exited_cleanly":true/; s/"exit_type":"Crashed"/"exit_type":"Normal"/' \
+    "${PROFILE}/Default/Preferences" 2>/dev/null || true
+
+  # --autoplay-policy: the agent must speak without a tap first.
+  # --use-fake-ui-for-media-stream: auto-allows the microphone prompt for this local page.
+  "${BROWSER}" \
+    --user-data-dir="${PROFILE}" \
+    --kiosk "${URL}" \
+    --noerrdialogs \
+    --disable-infobars \
+    --disable-session-crashed-bubble \
+    --disable-features=Translate \
+    --overscroll-history-navigation=0 \
+    --disable-pinch \
+    --check-for-update-interval=31536000 \
+    --autoplay-policy=no-user-gesture-required \
+    --use-fake-ui-for-media-stream || true
+  sleep 2
+done

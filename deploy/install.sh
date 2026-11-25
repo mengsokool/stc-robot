@@ -16,7 +16,7 @@ sudo apt-get update -qq
 CHROMIUM_PKG="chromium"
 apt-cache show chromium >/dev/null 2>&1 || CHROMIUM_PKG="chromium-browser"
 sudo apt-get install -y -qq python3-venv python3-picamera2 fonts-noto-core fonts-noto-ui-core \
-  curl "${CHROMIUM_PKG}"
+  curl git nodejs npm "${CHROMIUM_PKG}"
 sudo usermod -aG video,audio "${USER_NAME}"
 
 echo "== Python daemon"
@@ -32,18 +32,21 @@ if [ ! -f "${ROOT}/config.toml" ]; then
   echo "Created config.toml: set stc_link.kiosk_token before use."
 fi
 chmod 600 "${ROOT}/config.toml"
+# Optional: STC_KIOSK_TOKEN=... bash deploy/install.sh fills the token in.
+if [ -n "${STC_KIOSK_TOKEN:-}" ]; then
+  TOKEN="${STC_KIOSK_TOKEN##*/kiosk/}"   # accepts the full kiosk URL too
+  if [[ "${TOKEN}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    sed -i "s|^kiosk_token = \".*\"|kiosk_token = \"${TOKEN}\"|" "${ROOT}/config.toml"
+    echo "kiosk_token set in config.toml"
+  else
+    echo "STC_KIOSK_TOKEN does not look like a kiosk token; set it in config.toml by hand." >&2
+  fi
+fi
 mkdir -p "${HOME}/stc-robot-media"
 
 echo "== UI"
-if [ ! -f "${ROOT}/ui/dist/index.html" ]; then
-  if command -v node >/dev/null && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 20 ]; then
-    (cd "${ROOT}/ui" && npx --yes pnpm@10.19.0 install --frozen-lockfile && npx --yes pnpm@10.19.0 build)
-  else
-    echo "ui/dist is missing and Node 20+ is not installed." >&2
-    echo "Build on your PC (cd ui && pnpm install && pnpm build) and copy ui/dist to the Pi." >&2
-    exit 1
-  fi
-fi
+# Vite 6 builds on the Node 18 that ships with Bookworm.
+bash "${ROOT}/deploy/build-ui.sh"
 
 echo "== Daemon service"
 sudo tee /etc/systemd/system/stc-robot.service >/dev/null <<UNIT
