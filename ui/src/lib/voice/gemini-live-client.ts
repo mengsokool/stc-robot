@@ -1,0 +1,271 @@
+/**
+ * Gemini Multimodal Live API Client for Browser
+ */
+
+export interface ToolDeclaration {
+  name: string;
+  description: string;
+  parameters: {
+    type: string;
+    properties: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+export interface LiveClientConfig {
+  wsUrl: string;
+  model: string;
+  voiceName?: string;
+  temperature?: number;
+  systemInstruction?: string;
+  tools?: ToolDeclaration[];
+  onOpen?: () => void;
+  onClose?: (event: CloseEvent) => void;
+  onError?: (err: Event | Error) => void;
+  onAudioData?: (base64Audio: string) => void;
+  onTextData?: (text: string) => void;
+  onToolCall?: (call: { id: string; name: string; args: Record<string, unknown> }) => void;
+  onInterrupted?: () => void;
+  onTurnComplete?: () => void;
+}
+
+export class GeminiLiveClient {
+  private ws: WebSocket | null = null;
+  private config: LiveClientConfig;
+  private isConnected = false;
+  private isSetupComplete = false;
+
+  constructor(config: LiveClientConfig) {
+    this.config = config;
+  }
+
+  connect() {
+    console.log("[GeminiLive] Opening WebSocket to:", this.config.wsUrl.replace(/(key|access_token)=([^&]+)/, "$1=HIDDEN"));
+    this.ws = new WebSocket(this.config.wsUrl);
+
+    this.ws.onopen = () => {
+      console.log("[GeminiLive] Connected to WebSocket, sending setup...");
+      this.isConnected = true;
+      this.sendSetup();
+    };
+
+    this.ws.onclose = (event) => {
+      console.log("[GeminiLive] WebSocket closed:", event.code, event.reason);
+      this.isConnected = false;
+      this.isSetupComplete = false;
+      this.config.onClose?.(event);
+    };
+
+    this.ws.onerror = (event) => {
+      console.error("[GeminiLive] WebSocket error:", event);
+      this.config.onError?.(event);
+    };
+
+    this.ws.onmessage = async (event) => {
+      let rawText = "";
+      if (typeof event.data === "string") {
+        rawText = event.data;
+      } else if (event.data instanceof Blob) {
+        rawText = await event.data.text();
+      } else if (event.data instanceof ArrayBuffer) {
+        rawText = new TextDecoder().decode(event.data);
+      }
+      this.handleMessage(rawText);
+    };
+  }
+
+  private sendSetup() {
+    if (!this.ws) return;
+
+    const setupMsg: Record<string, unknown> = {
+      setup: {
+        model: this.config.model,
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          temperature: this.config.temperature ?? 0.2,
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: this.config.voiceName || "Kore"
+              }
+            }
+          }
+        },
+        contextWindowCompression: {
+          slidingWindow: {}
+        }
+      }
+    };
+
+    if (this.config.systemInstruction) {
+      (setupMsg.setup as Record<string, unknown>).systemInstruction = {
+        parts: [{ text: this.config.systemInstruction }]
+      };
+    }
+
+    if (this.config.tools && this.config.tools.length > 0) {
+      (setupMsg.setup as Record<string, unknown>).tools = [
+        {
+          functionDeclarations: this.config.tools
+        }
+      ];
+    }
+
+    this.ws.send(JSON.stringify(setupMsg));
+  }
+
+  private handleMessage(data: string) {
+    if (!data) return;
+
+    try {
+      const msg = JSON.parse(data);
+
+      if (msg.setupComplete) {
+        console.log("[GeminiLive] Setup complete from server!");
+        this.isSetupComplete = true;
+        this.config.onOpen?.();
+        return;
+      }
+
+      // Barge-in / Interruption notification
+      if (msg.serverContent?.interrupted) {
+        console.log("[GeminiLive] Interrupted");
+        this.config.onInterrupted?.();
+      }
+
+      // Check model audio / text parts
+      const parts = msg.serverContent?.modelTurn?.parts;
+      if (parts && Array.isArray(parts)) {
+        for (const part of parts) {
+          if (part.inlineData?.data && part.inlineData.mimeType?.startsWith("audio/")) {
+            this.config.onAudioData?.(part.inlineData.data);
+          }
+          if (part.text) {
+            console.log("[GeminiLive] AI thought/text:", part.text);
+            this.config.onTextData?.(part.text);
+          }
+        }
+      }
+
+      // Check tool call from server
+      const toolCall = msg.toolCall;
+      if (toolCall?.functionCalls && Array.isArray(toolCall.functionCalls)) {
+        for (const call of toolCall.functionCalls) {
+          console.log("[GeminiLive] Tool call:", call.name, call.args);
+          this.config.onToolCall?.({
+            id: call.id,
+            name: call.name,
+            args: call.args || {}
+          });
+        }
+      }
+
+      if (msg.serverContent?.turnComplete) {
+        this.config.onTurnComplete?.();
+      }
+    } catch (e) {
+      console.error("[GeminiLive] Parse error:", e, data);
+    }
+  }
+
+  sendAudioChunk(base64PCM16: string) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.isSetupComplete) {
+      return;
+    }
+
+    const msg = {
+      realtimeInput: {
+        audio: {
+          mimeType: "audio/pcm;rate=16000",
+          data: base64PCM16
+        }
+      }
+    };
+
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  /**
+   * Notify server that the user speech turn has completed
+   * This forces Gemini Live to evaluate and respond immediately without waiting for server silence timeout!
+   */
+  sendClientTurnComplete() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.isSetupComplete) {
+      return;
+    }
+
+    const msg = {
+      clientContent: {
+        turns: [],
+        turnComplete: true
+      }
+    };
+
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  sendTextMessage(text: string) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.isSetupComplete) {
+      return;
+    }
+
+    const msg = {
+      realtimeInput: {
+        text
+      }
+    };
+
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  /**
+   * Triggers proactive initial greeting from the agent upon presence detection.
+   */
+  sendInitialGreeting(promptText?: string) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.isSetupComplete) {
+      return;
+    }
+
+    const defaultPrompt =
+      "[System Note: ผู้มาเยือนเพิ่งเดินมายืนหน้าตู้ Kiosk และกำลังมองมาที่คุณ จงกล่าวทักทายต้อนรับสั้นๆ อย่างอบอุ่นและเป็นมิตรทันที 1 ประโยค เช่น สวัสดีค่ะ ยินดีต้อนรับสู่สถาบันนะคะ มีอะไรให้พี่ช่วยแนะนำสอบถามได้เลยนะคะ]";
+
+    const msg = {
+      clientContent: {
+        turns: [
+          {
+            role: "user",
+            parts: [{ text: promptText || defaultPrompt }],
+          },
+        ],
+        turnComplete: true,
+      },
+    };
+
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  sendToolResponse(functionResponses: Array<{ id: string; name: string; response: Record<string, unknown> }>) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+
+    const msg = {
+      toolResponse: {
+        functionResponses: functionResponses.map((r) => ({
+          id: r.id,
+          name: r.name,
+          response: { output: r.response }
+        }))
+      }
+    };
+
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  disconnect() {
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    this.isConnected = false;
+    this.isSetupComplete = false;
+  }
+}

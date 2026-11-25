@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Opens the robot UI full-screen in Chromium once the daemon answers.
+# Started from the desktop session's autostart (see install.sh).
+set -Euo pipefail
+
+URL="${STC_ROBOT_URL:-http://127.0.0.1:8000}"
+
+for _ in $(seq 1 60); do
+  curl -fsS -o /dev/null "${URL}/api/robot/config" && break
+  sleep 1
+done
+
+BROWSER="$(command -v chromium || command -v chromium-browser)"
+PROFILE="${HOME}/.cache/stc-robot-kiosk"
+
+# Clear the "Chromium didn't shut down correctly" flag after power cuts.
+sed -i 's/"exited_cleanly":false/"exited_cleanly":true/; s/"exit_type":"Crashed"/"exit_type":"Normal"/' \
+  "${PROFILE}/Default/Preferences" 2>/dev/null || true
+
+exec "${BROWSER}" \
+  --user-data-dir="${PROFILE}" \
+  --kiosk "${URL}" \
+  --noerrdialogs \
+  --disable-infobars \
+  --disable-session-crashed-bubble \
+  --disable-features=Translate \
+  --overscroll-history-navigation=0 \
+  --disable-pinch \
+  --check-for-update-interval=31536000 \
+  --autoplay-policy=no-user-gesture-required \
+  --use-fake-ui-for-media-stream
+# --autoplay-policy: the agent must speak without a tap first.
+# --use-fake-ui-for-media-stream: auto-allows the microphone prompt for this local page.

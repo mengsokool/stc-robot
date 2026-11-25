@@ -1,0 +1,41 @@
+# Copy to config.toml (git-ignored) and fill in kiosk_token.
+# Relative paths are resolved from this file's folder.
+
+ui_dir = "ui/dist"
+
+[stc_link]
+base_url = "https://stc-link.patcharaphon.com"
+# The last part of the kiosk share URL in STC Link (Dashboard > Agent > Live > แชร์ Kiosk URL):
+#   https://stc-link.patcharaphon.com/kiosk/<THIS PART>
+# Can also be set with the STC_KIOSK_TOKEN environment variable.
+kiosk_token = ""
+
+[server]
+host = "127.0.0.1"   # keep local: anything on the LAN could otherwise drive the robot
+port = 8000
+debug = false        # true enables POST /api/debug/presence {"present": true|false}
+
+[media]
+dir = "~/stc-robot-media"   # put posters (.jpg .png .webp .svg) and videos (.mp4 .webm) here
+image_seconds = 8           # "name.15s.jpg" overrides per file; files play in name order
+rescan_seconds = 30
+
+[presence]
+camera = "auto"             # auto | picamera2 | opencv:0 | none
+fps = 4
+frame_width = 640
+frame_height = 480
+model_path = "daemon/models/face_detection_yunet_2023mar.onnx"
+score_threshold = 0.75
+min_face_width_ratio = 0.07 # ignore faces narrower than 7% of the frame (far away)
+dwell_seconds = 1.5         # visitor must stay this long before the robot greets
+absent_seconds = 8          # end the conversation after the visitor is gone this long
+cooldown_seconds = 20
+session_start_timeout_seconds = 20
+
+[agent]
+# Defaults; the live config saved in STC Link's dashboard overrides visitor type, voice, model and tools.
+agent_name = "เจ้าหน้าที่ประชาสัมพันธ์"
+visitor_type = "general_visitor"
+voice_name = "Kore"
+model = "models/gemini-3.1-flash-live-preview"

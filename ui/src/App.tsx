@@ -1,0 +1,123 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { type AgentSettings, type DaemonCommand, loadAgentSettings, useDaemon } from "./daemon";
+import { useStcLive } from "./hooks/use-stc-live";
+import { Slideshow } from "./Slideshow";
+
+const STATUS_TEXT = {
+  connecting: "กำลังเชื่อมต่อ…",
+  idle: "กำลังฟัง…",
+  thinking: "กำลังคิด…",
+  speaking: "กำลังพูด…",
+} as const;
+
+export function App() {
+  const [settings, setSettings] = useState<AgentSettings | null>(null);
+
+  useEffect(() => {
+    loadAgentSettings().then(setSettings).catch(() => setSettings(null));
+  }, []);
+
+  const live = useStcLive({
+    agentType: "pr",
+    visitorType: settings?.visitorType,
+    voiceName: settings?.voiceName,
+    model: settings?.model,
+    disabledTools: settings?.disabledTools,
+    autoPresence: false, // the daemon's camera decides when to start
+  });
+
+  const liveRef = useRef(live);
+  liveRef.current = live;
+
+  const onCommand = useCallback((command: DaemonCommand) => {
+    const l = liveRef.current;
+    if (command === "start_conversation") {
+      if (!l.isConnected && !l.isConnecting) {
+        l.clearError();
+        l.connect({ proactiveGreeting: true });
+      }
+    } else if (command === "end_conversation") {
+      l.disconnect();
+    }
+  }, []);
+
+  const daemon = useDaemon(onCommand);
+
+  // Report live session lifecycle back to the daemon's state machine.
+  const wasActive = useRef(false);
+  useEffect(() => {
+    const active = live.isConnected || live.isConnecting;
+    if (live.isConnected) daemon.send({ type: "session_started" });
+    if (wasActive.current && !active) daemon.send({ type: "session_ended" });
+    wasActive.current = active;
+  }, [live.isConnected, live.isConnecting, daemon.send]);
+
+  // Errors are for whoever is standing there now; clear them after a while.
+  useEffect(() => {
+    if (!live.lastError) return;
+    const timer = setTimeout(() => liveRef.current.clearError(), 10_000);
+    return () => clearTimeout(timer);
+  }, [live.lastError]);
+
+  const inConversation = live.isConnected || live.isConnecting;
+  const status = live.isConnecting ? STATUS_TEXT.connecting : STATUS_TEXT[live.orbState];
+  const level = Math.min(1, Math.max(live.audioVolumes.output, live.audioVolumes.input * 0.6));
+
+  const onScreenTap = () => {
+    if (!inConversation) daemon.send({ type: "manual_start" });
+  };
+
+  return (
+    <main className={`app ${inConversation ? "app--talking" : ""}`} onClick={onScreenTap}>
+      <Slideshow items={daemon.playlist} />
+
+      {inConversation ? (
+        <section className="talk" onClick={(e) => e.stopPropagation()}>
+          <div className="orb" data-state={live.isConnecting ? "connecting" : live.orbState}
+            style={{ "--level": level } as React.CSSProperties} />
+          <h1 className="talk__name">{settings?.agentName ?? "เจ้าหน้าที่ประชาสัมพันธ์"}</h1>
+          <p className="talk__status">{status}</p>
+          {live.toolNotification && (
+            <p className="talk__tool">
+              <strong>{live.toolNotification.title}</strong> {live.toolNotification.message}
+            </p>
+          )}
+          <button className="talk__end" onClick={() => live.disconnect()}>จบการสนทนา</button>
+        </section>
+      ) : (
+        <div className="hint">แตะหน้าจอ หรือยืนหน้ากล้อง เพื่อคุยกับเรา</div>
+      )}
+
+      {live.lastError && !inConversation && <div className="toast">{live.lastError}</div>}
+
+      <StatusDot
+        daemonConnected={daemon.connected}
+        hasToken={settings?.hasKioskToken ?? false}
+        presenceError={daemon.state?.presenceError ?? null}
+        personPresent={daemon.state?.personPresent ?? false}
+      />
+    </main>
+  );
+}
+
+/** Small corner indicator for whoever services the robot. */
+function StatusDot(props: {
+  daemonConnected: boolean;
+  hasToken: boolean;
+  presenceError: string | null;
+  personPresent: boolean;
+}) {
+  const problem = !props.daemonConnected
+    ? "ไม่ได้เชื่อมต่อ daemon"
+    : !props.hasToken
+      ? "ยังไม่ได้ตั้ง kiosk token"
+      : props.presenceError
+        ? `กล้อง: ${props.presenceError}`
+        : null;
+  return (
+    <div className={`status ${problem ? "status--bad" : props.personPresent ? "status--seen" : ""}`}
+      title={problem ?? (props.personPresent ? "เห็นผู้มาเยือน" : "พร้อม")}>
+      {problem && <span>{problem}</span>}
+    </div>
+  );
+}

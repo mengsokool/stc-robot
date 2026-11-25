@@ -1,0 +1,112 @@
+"""Loads config.toml into typed settings."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class StcLinkConfig:
+    base_url: str = "https://stc-link.patcharaphon.com"
+    # The token part of the kiosk share URL from STC Link (/kiosk/<token>).
+    kiosk_token: str = ""
+
+
+@dataclass
+class ServerConfig:
+    host: str = "127.0.0.1"
+    port: int = 8000
+    # Enables POST /api/debug/presence for testing without a camera.
+    debug: bool = False
+
+
+@dataclass
+class MediaConfig:
+    dir: Path = Path("~/stc-robot/media")
+    image_seconds: float = 8.0
+    rescan_seconds: float = 30.0
+
+
+@dataclass
+class PresenceConfig:
+    # "auto" (picamera2, then OpenCV device 0), "picamera2", "opencv:<index>", or "none".
+    camera: str = "auto"
+    fps: float = 4.0
+    frame_width: int = 640
+    frame_height: int = 480
+    model_path: Path = Path("models/face_detection_yunet_2023mar.onnx")
+    score_threshold: float = 0.75
+    # Ignore faces smaller than this fraction of the frame width (people far away / walking past).
+    min_face_width_ratio: float = 0.07
+    dwell_seconds: float = 1.5
+    absent_seconds: float = 8.0
+    cooldown_seconds: float = 20.0
+    # If the UI does not confirm a live session within this time, give up.
+    session_start_timeout_seconds: float = 20.0
+
+
+@dataclass
+class AgentConfig:
+    visitor_type: str = "general_visitor"
+    voice_name: str = "Kore"
+    model: str = "models/gemini-3.1-flash-live-preview"
+    agent_name: str = "เจ้าหน้าที่ประชาสัมพันธ์"
+
+
+@dataclass
+class Config:
+    stc_link: StcLinkConfig = field(default_factory=StcLinkConfig)
+    server: ServerConfig = field(default_factory=ServerConfig)
+    media: MediaConfig = field(default_factory=MediaConfig)
+    presence: PresenceConfig = field(default_factory=PresenceConfig)
+    agent: AgentConfig = field(default_factory=AgentConfig)
+    ui_dir: Path = Path("../ui/dist")
+    base_dir: Path = Path(".")
+
+
+def _apply(section: object, values: dict, base_dir: Path) -> None:
+    for key, value in values.items():
+        if not hasattr(section, key):
+            raise ValueError(f"Unknown config key: {type(section).__name__}.{key}")
+        current = getattr(section, key)
+        if isinstance(current, Path):
+            value = _resolve_path(value, base_dir)
+        elif isinstance(current, bool):
+            value = bool(value)
+        elif isinstance(current, float):
+            value = float(value)
+        elif isinstance(current, int):
+            value = int(value)
+        setattr(section, key, value)
+
+
+def _resolve_path(value: str | Path, base_dir: Path) -> Path:
+    path = Path(os.path.expanduser(str(value)))
+    return path if path.is_absolute() else (base_dir / path).resolve()
+
+
+def load_config(path: Path | None) -> Config:
+    config = Config()
+    base_dir = (path.parent if path else Path.cwd()).resolve()
+    config.base_dir = base_dir
+    config.media.dir = _resolve_path(config.media.dir, base_dir)
+    config.presence.model_path = _resolve_path(config.presence.model_path, base_dir)
+    config.ui_dir = _resolve_path(config.ui_dir, base_dir)
+
+    if path and path.exists():
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        for name in ("stc_link", "server", "media", "presence", "agent"):
+            if name in data:
+                _apply(getattr(config, name), data.pop(name), base_dir)
+        if "ui_dir" in data:
+            config.ui_dir = _resolve_path(data.pop("ui_dir"), base_dir)
+        if data:
+            raise ValueError(f"Unknown config sections: {', '.join(data)}")
+
+    # Secrets can come from the environment instead of the file.
+    config.stc_link.kiosk_token = os.environ.get("STC_KIOSK_TOKEN", config.stc_link.kiosk_token).strip()
+    config.stc_link.base_url = config.stc_link.base_url.rstrip("/")
+    return config

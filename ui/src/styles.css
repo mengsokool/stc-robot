@@ -1,0 +1,89 @@
+:root {
+  /* Thai-capable system fonts; the Pi installs fonts-noto-core. No web fonts: the robot may be offline. */
+  font-family: "Noto Sans Thai", "Noto Sans", "Leelawadee UI", "Tahoma", sans-serif;
+  color: #f5f5f4;
+  background: #0c0c0b;
+  --accent: #e7e5e4;
+}
+
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; overflow: hidden; }
+body { cursor: none; user-select: none; }
+@media (hover: hover) { body { cursor: default; } }
+
+.app { position: relative; width: 100vw; height: 100vh; }
+
+/* --- signage --------------------------------------------------------- */
+.slideshow { position: absolute; inset: 0; background: #000; }
+.slide {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain;
+  animation: fade-in 700ms ease-out;
+}
+.slideshow--empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 0.25rem; font-size: 1.5rem; text-align: center; padding: 2rem;
+}
+.muted { color: #a8a29e; font-size: 1rem; }
+
+.app--talking .slideshow { filter: blur(18px) brightness(0.35); transform: scale(1.05); }
+.slideshow { transition: filter 500ms ease, transform 500ms ease; }
+
+.hint {
+  position: absolute; left: 50%; bottom: 2.5rem; transform: translateX(-50%);
+  padding: 0.75rem 1.5rem; border-radius: 999px;
+  background: rgb(12 12 11 / 0.65); backdrop-filter: blur(8px);
+  font-size: 1.25rem; white-space: nowrap;
+  animation: breathe 3s ease-in-out infinite;
+}
+
+/* --- conversation ----------------------------------------------------- */
+.talk {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 1rem; text-align: center; padding: 2rem;
+  animation: fade-in 300ms ease-out;
+}
+.orb {
+  --level: 0;
+  width: min(42vmin, 320px); aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fafaf9, #a8a29e 45%, #44403c 80%);
+  box-shadow: 0 0 calc(40px + var(--level) * 120px) rgb(250 250 249 / calc(0.15 + var(--level) * 0.5));
+  transform: scale(calc(1 + var(--level) * 0.18));
+  transition: transform 90ms linear, box-shadow 90ms linear;
+}
+.orb[data-state="connecting"], .orb[data-state="thinking"] { animation: breathe 1.4s ease-in-out infinite; }
+.talk__name { margin: 0.5rem 0 0; font-size: clamp(1.5rem, 4vmin, 2.5rem); font-weight: 600; }
+.talk__status { margin: 0; font-size: 1.25rem; color: #d6d3d1; }
+.talk__tool {
+  margin: 0; padding: 0.5rem 1rem; border-radius: 0.75rem;
+  background: rgb(255 255 255 / 0.08); font-size: 1rem; max-width: 36rem;
+}
+.talk__end {
+  margin-top: 1.5rem; padding: 0.9rem 2rem; border-radius: 999px; border: 1px solid #57534e;
+  background: rgb(12 12 11 / 0.6); color: inherit; font: inherit; font-size: 1.1rem;
+}
+.talk__end:active { background: #292524; }
+
+/* --- service indicators ---------------------------------------------- */
+.toast {
+  position: absolute; top: 1.5rem; left: 50%; transform: translateX(-50%);
+  padding: 0.6rem 1.2rem; border-radius: 0.75rem; background: #7f1d1d; font-size: 1rem;
+}
+.status {
+  position: absolute; right: 0.75rem; top: 0.75rem;
+  display: flex; align-items: center; gap: 0.5rem;
+  font-size: 0.8rem; color: #fecaca;
+}
+.status::before {
+  content: ""; width: 10px; height: 10px; border-radius: 50%; background: #57534e;
+}
+.status--seen::before { background: #4ade80; }
+.status--bad::before { background: #ef4444; }
+
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
