@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .config import Config
 from .heartbeat import build_payload, send_heartbeat
+from .realtime import RealtimeListener
 from .media import scan_playlist
 from .presence import Detection, PresenceWorker
 from .remote_config import RemoteConfig
@@ -176,6 +177,9 @@ def create_app(config: Config) -> FastAPI:
         httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10), follow_redirects=True) if robot_token else None
     )
     sync = MediaSync(config.media.dir, robot_api, downloads) if robot_api and downloads else None
+    # Set by a realtime signal from STC Link: re-fetch the manifest now instead of at the next poll.
+    sync_now = asyncio.Event()
+    realtime = RealtimeListener(robot_api, sync_now.set) if robot_api else None
 
     async def tick_loop() -> None:
         while True:
@@ -204,19 +208,35 @@ def create_app(config: Config) -> FastAPI:
         if sync.load_saved():
             await publish_sync()
         while True:
+            sync_now.clear()
             await sync.sync_once()
             await publish_sync()
-            await asyncio.sleep(config.media.sync_seconds)
+            # Wait for the next poll, or wake early on a realtime signal.
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(sync_now.wait(), timeout=config.media.sync_seconds)
 
     async def heartbeat_loop() -> None:
         assert robot_api is not None
+        # Regular heartbeat, plus an immediate one (at most every 2s) when something the
+        # dashboard shows changes: a visitor appears/leaves, a conversation starts/ends, an error.
+        def visible(snapshot: dict) -> tuple:
+            return (snapshot.get("mode"), snapshot.get("personPresent"), snapshot.get("sessionActive"),
+                    snapshot.get("presenceError"), len(hub.playlist), hub.media_sync_error)
+
+        last_sent_at = 0.0
+        last_visible: tuple | None = None
         while True:
-            payload = build_payload(
-                __version__, hub.snapshot(), len(hub.playlist), hub.media_sync_error,
-                time.monotonic() - started_at,
-            )
-            await send_heartbeat(robot_api, payload)
-            await asyncio.sleep(config.stc_link.heartbeat_seconds)
+            snapshot = hub.snapshot()
+            now = time.monotonic()
+            changed = visible(snapshot) != last_visible
+            due = now - last_sent_at >= config.stc_link.heartbeat_seconds
+            if due or (changed and now - last_sent_at >= 2):
+                payload = build_payload(
+                    __version__, snapshot, len(hub.playlist), hub.media_sync_error, now - started_at,
+                )
+                await send_heartbeat(robot_api, payload)
+                last_sent_at, last_visible = now, visible(snapshot)
+            await asyncio.sleep(0.5)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -233,6 +253,8 @@ def create_app(config: Config) -> FastAPI:
         if sync:
             log.info("posters and remote config come from STC Link (robot token set)")
             tasks += [asyncio.create_task(sync_loop()), asyncio.create_task(heartbeat_loop())]
+            if realtime:
+                tasks.append(asyncio.create_task(realtime.run()))
         else:
             tasks.append(asyncio.create_task(media_loop()))
             if config.stc_link.kiosk_token:
