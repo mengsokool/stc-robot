@@ -1,10 +1,14 @@
 """FastAPI app: serves the kiosk UI, the media files, a state WebSocket, and a
-narrow proxy to STC Link's live agent API (so the kiosk token stays on the daemon)."""
+narrow proxy to STC Link's live agent API (so the robot/kiosk token stays on the daemon).
+
+With stc_link.robot_token set, posters and some settings come from STC Link (see sync.py
+and remote_config.py) and a heartbeat reports the robot's status back."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import time
@@ -16,10 +20,14 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from . import __version__
 from .config import Config
+from .heartbeat import build_payload, send_heartbeat
 from .media import scan_playlist
 from .presence import Detection, PresenceWorker
+from .remote_config import RemoteConfig
 from .state import Command, RobotState, Timing
+from .sync import MediaSync
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +38,10 @@ PROXY_ROUTES: dict[str, set[str]] = {
     "live-tools": {"GET", "POST"},
     "live-config": {"GET"},
 }
+
+
+def _pick(remote, local):
+    return local if remote is None else remote
 
 
 class Hub:
@@ -47,11 +59,49 @@ class Hub:
             ),
             mode_since=time.monotonic(),
         )
+        # The detector reads this copy, so remote config can change it without touching
+        # config.presence, which stays the config.toml baseline to fall back to.
+        self.presence_config = dataclasses.replace(p)
+        self.remote = RemoteConfig()
         self.clients: set[WebSocket] = set()
         self.playlist: list[dict] = []
         self.last_detection: Detection | None = None
         self.presence_error: str | None = None
+        self.media_sync_error: str | None = None
         self._recent: deque[bool] = deque(maxlen=3)
+
+    # --- remote config overlay (manifest values win over config.toml) ---------------
+
+    def apply_remote_config(self, remote: RemoteConfig) -> None:
+        if remote != self.remote:
+            changed = {k: v for k, v in dataclasses.asdict(remote).items() if v is not None}
+            log.info("remote config: %s", changed)
+        self.remote = remote
+        p = self.config.presence
+        t = self.state.timing  # read by RobotState.tick, so changes apply on the next tick
+        t.dwell_seconds = _pick(remote.dwell_seconds, p.dwell_seconds)
+        t.absent_seconds = _pick(remote.absent_seconds, p.absent_seconds)
+        t.cooldown_seconds = _pick(remote.cooldown_seconds, p.cooldown_seconds)
+        # Read per frame by the detector thread; a float assignment is atomic.
+        self.presence_config.min_face_width_ratio = _pick(remote.min_face_width_ratio, p.min_face_width_ratio)
+
+    @property
+    def image_seconds(self) -> float:
+        return _pick(self.remote.image_seconds, self.config.media.image_seconds)
+
+    @property
+    def barge_in(self) -> str:
+        return _pick(self.remote.barge_in, self.config.agent.barge_in)
+
+    @property
+    def barge_in_min_rms(self) -> float:
+        return _pick(self.remote.barge_in_min_rms, self.config.agent.barge_in_min_rms)
+
+    async def set_playlist(self, playlist: list[dict], source: str) -> None:
+        if playlist != self.playlist:
+            self.playlist = playlist
+            log.info("playlist: %d item(s) from %s", len(playlist), source)
+            await self.broadcast({"type": "playlist", "items": playlist})
 
     def snapshot(self) -> dict:
         now = time.monotonic()
@@ -109,6 +159,23 @@ def create_app(config: Config) -> FastAPI:
     hub = Hub(config)
     http = httpx.AsyncClient(base_url=config.stc_link.base_url, timeout=60)
     worker: PresenceWorker | None = None
+    started_at = time.monotonic()
+    robot_token = config.stc_link.robot_token
+    # Robot-token clients exist only in STC Link mode. Downloads use a separate client with
+    # no token: media URLs point at public storage, which must never receive it.
+    robot_api = (
+        httpx.AsyncClient(
+            base_url=config.stc_link.base_url,
+            headers={"X-Robot-Token": robot_token},
+            timeout=httpx.Timeout(20, connect=10),
+        )
+        if robot_token
+        else None
+    )
+    downloads = (
+        httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10), follow_redirects=True) if robot_token else None
+    )
+    sync = MediaSync(config.media.dir, robot_api, downloads) if robot_api and downloads else None
 
     async def tick_loop() -> None:
         while True:
@@ -119,13 +186,37 @@ def create_app(config: Config) -> FastAPI:
                 await hub.broadcast({"type": "state", "state": hub.snapshot()})
 
     async def media_loop() -> None:
+        # Local-folder mode (no robot token): unchanged from phase 1.
         while True:
             playlist = scan_playlist(config.media.dir, config.media.image_seconds)
-            if playlist != hub.playlist:
-                hub.playlist = playlist
-                log.info("playlist: %d item(s) from %s", len(playlist), config.media.dir)
-                await hub.broadcast({"type": "playlist", "items": playlist})
+            await hub.set_playlist(playlist, str(config.media.dir))
             await asyncio.sleep(config.media.rescan_seconds)
+
+    async def publish_sync() -> None:
+        assert sync is not None
+        hub.apply_remote_config(sync.remote)
+        hub.media_sync_error = sync.error
+        await hub.set_playlist(sync.playlist(hub.image_seconds), "STC Link")
+
+    async def sync_loop() -> None:
+        assert sync is not None
+        # Play the cached posters right away, even if STC Link is unreachable after a reboot.
+        if sync.load_saved():
+            await publish_sync()
+        while True:
+            await sync.sync_once()
+            await publish_sync()
+            await asyncio.sleep(config.media.sync_seconds)
+
+    async def heartbeat_loop() -> None:
+        assert robot_api is not None
+        while True:
+            payload = build_payload(
+                __version__, hub.snapshot(), len(hub.playlist), hub.media_sync_error,
+                time.monotonic() - started_at,
+            )
+            await send_heartbeat(robot_api, payload)
+            await asyncio.sleep(config.stc_link.heartbeat_seconds)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -134,13 +225,20 @@ def create_app(config: Config) -> FastAPI:
         config.media.dir.mkdir(parents=True, exist_ok=True)
         if config.presence.camera.strip().lower() != "none":
             worker = PresenceWorker(
-                config.presence,
+                hub.presence_config,
                 lambda det: asyncio.run_coroutine_threadsafe(hub.on_detection(det), loop),
             )
             worker.start()
-        tasks = [asyncio.create_task(tick_loop()), asyncio.create_task(media_loop())]
-        if not config.stc_link.kiosk_token:
-            log.warning("stc_link.kiosk_token is empty: the live agent cannot connect")
+        tasks = [asyncio.create_task(tick_loop())]
+        if sync:
+            log.info("posters and remote config come from STC Link (robot token set)")
+            tasks += [asyncio.create_task(sync_loop()), asyncio.create_task(heartbeat_loop())]
+        else:
+            tasks.append(asyncio.create_task(media_loop()))
+            if config.stc_link.kiosk_token:
+                log.info("no robot token: playing the local media folder; live agent uses the kiosk token")
+            else:
+                log.warning("stc_link.robot_token and kiosk_token are empty: the live agent cannot connect")
         try:
             yield
         finally:
@@ -152,6 +250,9 @@ def create_app(config: Config) -> FastAPI:
             if worker:
                 worker.stop()
             await http.aclose()
+            for client in (robot_api, downloads):
+                if client:
+                    await client.aclose()
 
     app = FastAPI(title="STC Robot", lifespan=lifespan)
     app.state.hub = hub
@@ -164,14 +265,21 @@ def create_app(config: Config) -> FastAPI:
             "visitorType": a.visitor_type,
             "voiceName": a.voice_name,
             "model": a.model,
-            "bargeIn": a.barge_in,
-            "bargeInMinRms": a.barge_in_min_rms,
-            "hasKioskToken": bool(config.stc_link.kiosk_token),
+            "bargeIn": hub.barge_in,
+            "bargeInMinRms": hub.barge_in_min_rms,
+            # Name kept for the UI; it only drives the "no token" warning.
+            "hasKioskToken": bool(config.stc_link.robot_token or config.stc_link.kiosk_token),
         }
 
     @app.get("/api/robot/state")
     async def robot_state() -> dict:
-        return {"state": hub.snapshot(), "playlist": hub.playlist}
+        return {
+            "version": __version__,
+            "state": hub.snapshot(),
+            "playlist": hub.playlist,
+            "mediaSource": "stc_link" if sync else "local",
+            "mediaSyncError": hub.media_sync_error,
+        }
 
     @app.post("/api/debug/presence")
     async def debug_presence(request: Request) -> dict:
@@ -188,9 +296,13 @@ def create_app(config: Config) -> FastAPI:
     async def agent_proxy(name: str, request: Request) -> Response:
         if request.method not in PROXY_ROUTES.get(name, set()):
             raise HTTPException(404)
-        if not config.stc_link.kiosk_token:
-            return JSONResponse({"error": "Robot has no STC Link kiosk token configured"}, 503)
-        headers = {"X-Kiosk-Token": config.stc_link.kiosk_token}
+        # STC Link accepts the robot token in place of the kiosk token; kiosk is the old fallback.
+        if config.stc_link.robot_token:
+            headers = {"X-Robot-Token": config.stc_link.robot_token}
+        elif config.stc_link.kiosk_token:
+            headers = {"X-Kiosk-Token": config.stc_link.kiosk_token}
+        else:
+            return JSONResponse({"error": "Robot has no STC Link token configured"}, 503)
         if ct := request.headers.get("content-type"):
             headers["Content-Type"] = ct
         try:

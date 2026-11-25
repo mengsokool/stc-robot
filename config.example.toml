@@ -1,13 +1,19 @@
-# Copy to config.toml (git-ignored) and fill in kiosk_token.
+# Copy to config.toml (git-ignored) and fill in robot_token.
 # Relative paths are resolved from this file's folder.
 
 ui_dir = "ui/dist"
 
 [stc_link]
 base_url = "https://stc-link.patcharaphon.com"
-# The last part of the kiosk share URL in STC Link (Dashboard > Agent > Live > แชร์ Kiosk URL):
-#   https://stc-link.patcharaphon.com/kiosk/<THIS PART>
-# Can also be set with the STC_KIOSK_TOKEN environment variable.
+# This robot's token from STC Link's robot registration (looks like rbt_ + 64 hex characters).
+# With it, posters and some settings come from STC Link's dashboard, the robot sends a
+# heartbeat, and the live agent authenticates as this robot. Revoke it in the dashboard if
+# the robot is lost. Can also be set with the STC_ROBOT_TOKEN environment variable.
+robot_token = ""
+heartbeat_seconds = 30      # how often the robot reports its status to STC Link
+# Old fallback, used only when robot_token is empty: the last part of the kiosk share URL
+# (Dashboard > Agent > Live > แชร์ Kiosk URL):  https://stc-link.patcharaphon.com/kiosk/<THIS PART>
+# Then posters come from the local media folder as in phase 1. Env: STC_KIOSK_TOKEN.
 kiosk_token = ""
 
 [server]
@@ -16,9 +22,13 @@ port = 8000
 debug = false        # true enables POST /api/debug/presence {"present": true|false}
 
 [media]
-dir = "~/stc-robot-media"   # put posters (.jpg .png .webp .svg) and videos (.mp4 .webm) here
-image_seconds = 8           # "name.15s.jpg" overrides per file; files play in name order
-rescan_seconds = 30
+# With robot_token: cache for posters downloaded from STC Link (the robot keeps playing them
+# offline; only files it downloaded are ever deleted). Without: put posters (.jpg .png .webp
+# .svg) and videos (.mp4 .webm) here yourself; they play in name order.
+dir = "~/stc-robot-media"
+image_seconds = 8           # default seconds per image; "name.15s.jpg" overrides per local file
+rescan_seconds = 30         # local folder mode: how often to look for new files
+sync_seconds = 60           # robot_token mode: how often to check STC Link for poster changes
 
 [presence]
 camera = "auto"             # auto | picamera2 | opencv:0 | none
@@ -35,6 +45,8 @@ session_start_timeout_seconds = 20
 
 [agent]
 # Defaults; the live config saved in STC Link's dashboard overrides visitor type, voice, model and tools.
+# With robot_token, the robot's settings in STC Link can also override barge_in, barge_in_min_rms,
+# media.image_seconds and presence dwell/absent/cooldown seconds and min_face_width_ratio.
 agent_name = "เจ้าหน้าที่ประชาสัมพันธ์"
 visitor_type = "general_visitor"
 voice_name = "Kore"

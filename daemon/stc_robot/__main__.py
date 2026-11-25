@@ -18,6 +18,8 @@ def main() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx logs every request at INFO; the manifest poll and heartbeat would flood the journal.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     config = load_config(args.config)
     logging.getLogger(__name__).info(
         "media=%s ui=%s camera=%s stc_link=%s",

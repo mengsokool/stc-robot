@@ -11,8 +11,13 @@ from pathlib import Path
 @dataclass
 class StcLinkConfig:
     base_url: str = "https://stc-link.patcharaphon.com"
-    # The token part of the kiosk share URL from STC Link (/kiosk/<token>).
+    # Per-robot token from STC Link's robot registration (rbt_...). When set, posters and
+    # remote settings come from STC Link and the live agent proxy authenticates with it.
+    robot_token: str = ""
+    # Old fallback: the token part of the kiosk share URL (/kiosk/<token>), used only for the
+    # live agent proxy when robot_token is empty.
     kiosk_token: str = ""
+    heartbeat_seconds: float = 30.0
 
 
 @dataclass
@@ -28,6 +33,8 @@ class MediaConfig:
     dir: Path = Path("~/stc-robot/media")
     image_seconds: float = 8.0
     rescan_seconds: float = 30.0
+    # How often to poll STC Link's media manifest (only with stc_link.robot_token).
+    sync_seconds: float = 60.0
 
 
 @dataclass
@@ -115,5 +122,9 @@ def load_config(path: Path | None) -> Config:
 
     # Secrets can come from the environment instead of the file.
     config.stc_link.kiosk_token = os.environ.get("STC_KIOSK_TOKEN", config.stc_link.kiosk_token).strip()
+    config.stc_link.robot_token = os.environ.get("STC_ROBOT_TOKEN", config.stc_link.robot_token).strip()
+    # Keep the loops from hammering STC Link if someone sets 0.
+    config.media.sync_seconds = max(10.0, config.media.sync_seconds)
+    config.stc_link.heartbeat_seconds = max(10.0, config.stc_link.heartbeat_seconds)
     config.stc_link.base_url = config.stc_link.base_url.rstrip("/")
     return config

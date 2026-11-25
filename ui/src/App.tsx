@@ -16,8 +16,13 @@ const STATUS_TEXT = {
 export function App() {
   const [settings, setSettings] = useState<AgentSettings | null>(null);
 
+  // Settings can change from STC Link's dashboard (via the daemon's manifest sync), so
+  // re-read them every minute; the next conversation picks up the new values.
   useEffect(() => {
-    loadAgentSettings().then(setSettings).catch(() => setSettings(null));
+    const load = () => loadAgentSettings().then(setSettings).catch(() => {});
+    load();
+    const timer = setInterval(load, 60_000);
+    return () => clearInterval(timer);
   }, []);
 
   const live = useStcLive({

@@ -29,10 +29,24 @@ bash "${ROOT}/scripts/download-models.sh"
 echo "== Config"
 if [ ! -f "${ROOT}/config.toml" ]; then
   cp "${ROOT}/config.example.toml" "${ROOT}/config.toml"
-  echo "Created config.toml: set stc_link.kiosk_token before use."
+  echo "Created config.toml: set stc_link.robot_token before use."
 fi
 chmod 600 "${ROOT}/config.toml"
-# Optional: STC_KIOSK_TOKEN=... bash deploy/install.sh fills the token in.
+# Optional: STC_ROBOT_TOKEN=rbt_... bash deploy/install.sh fills the robot token in.
+if [ -n "${STC_ROBOT_TOKEN:-}" ]; then
+  if [[ "${STC_ROBOT_TOKEN}" =~ ^rbt_[0-9a-fA-F]{64}$ ]]; then
+    if grep -q '^robot_token = ' "${ROOT}/config.toml"; then
+      sed -i "s|^robot_token = \".*\"|robot_token = \"${STC_ROBOT_TOKEN}\"|" "${ROOT}/config.toml"
+    else
+      # config.toml from before phase 2: add the key under [stc_link].
+      sed -i "s|^\[stc_link\]$|[stc_link]\nrobot_token = \"${STC_ROBOT_TOKEN}\"|" "${ROOT}/config.toml"
+    fi
+    echo "robot_token set in config.toml"
+  else
+    echo "STC_ROBOT_TOKEN does not look like a robot token (rbt_ + 64 hex); set it in config.toml by hand." >&2
+  fi
+fi
+# Old fallback: STC_KIOSK_TOKEN=... fills the kiosk token in (used only without a robot token).
 if [ -n "${STC_KIOSK_TOKEN:-}" ]; then
   TOKEN="${STC_KIOSK_TOKEN##*/kiosk/}"   # accepts the full kiosk URL too
   if [[ "${TOKEN}" =~ ^[A-Za-z0-9._-]+$ ]]; then
@@ -87,6 +101,6 @@ fi
 
 echo
 echo "Done. Next:"
-echo "  1. Edit ${ROOT}/config.toml and set stc_link.kiosk_token"
+echo "  1. Edit ${ROOT}/config.toml and set stc_link.robot_token (unless STC_ROBOT_TOKEN was given)"
 echo "  2. sudo systemctl restart stc-robot && reboot"
 echo "  Logs: journalctl -u stc-robot -f"
