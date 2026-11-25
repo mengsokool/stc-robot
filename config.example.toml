@@ -43,7 +43,7 @@ model = "models/gemini-3.1-flash-live-preview"
 #   strict = only loud, sustained speech from someone at the robot (good for busy places)
 #   normal = any detected speech interrupts
 #   off    = the agent always finishes its sentence; the mic pauses while it speaks
-barge_in = "strict"
+barge_in = "off"
 # Mic level (0..1) needed to interrupt in strict mode. Raise (e.g. 0.09) if people nearby
 # still cut the agent off; lower (e.g. 0.04) if the visitor has to shout to interrupt.
 barge_in_min_rms = 0.06

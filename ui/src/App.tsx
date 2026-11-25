@@ -3,11 +3,13 @@ import { type AgentSettings, type DaemonCommand, loadAgentSettings, useDaemon } 
 import { useStcLive } from "./hooks/use-stc-live";
 import { Slideshow } from "./Slideshow";
 
+// The mic is closed while the agent speaks (barge_in = "off"), so tell visitors when to talk
+// and give them a way to stop a long answer.
 const STATUS_TEXT = {
   connecting: "กำลังเชื่อมต่อ…",
-  idle: "กำลังฟัง…",
+  idle: "พูดได้เลย",
   thinking: "กำลังคิด…",
-  speaking: "กำลังพูด…",
+  speaking: "แตะจอเพื่อหยุดพูด",
 } as const;
 
 export function App() {
@@ -74,7 +76,14 @@ export function App() {
       <Slideshow items={daemon.playlist} />
 
       {inConversation ? (
-        <section className="talk" onClick={(e) => e.stopPropagation()}>
+        <section
+          className="talk"
+          onClick={(e) => {
+            e.stopPropagation();
+            // Tap anywhere to cut a long answer short.
+            if (live.orbState === "speaking") live.interrupt();
+          }}
+        >
           <div className="orb" data-state={live.isConnecting ? "connecting" : live.orbState}
             style={{ "--level": level } as React.CSSProperties} />
           <h1 className="talk__name">{settings?.agentName ?? "เจ้าหน้าที่ประชาสัมพันธ์"}</h1>
@@ -84,7 +93,15 @@ export function App() {
               <strong>{live.toolNotification.title}</strong> {live.toolNotification.message}
             </p>
           )}
-          <button className="talk__end" onClick={() => live.disconnect()}>จบการสนทนา</button>
+          <button
+            className="talk__end"
+            onClick={(e) => {
+              e.stopPropagation();
+              live.disconnect();
+            }}
+          >
+            จบการสนทนา
+          </button>
         </section>
       ) : (
         <div className="hint">แตะหน้าจอ หรือยืนหน้ากล้อง เพื่อคุยกับเรา</div>

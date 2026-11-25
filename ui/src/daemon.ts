@@ -100,7 +100,7 @@ export async function loadAgentSettings(): Promise<AgentSettings> {
     voiceName: robot.voiceName,
     model: robot.model,
     disabledTools: [],
-    bargeIn: robot.bargeIn ?? "strict",
+    bargeIn: robot.bargeIn ?? "off",
     bargeInMinRms: robot.bargeInMinRms ?? 0.06,
     hasKioskToken: robot.hasKioskToken,
   };

@@ -55,7 +55,7 @@ class AgentConfig:
     model: str = "models/gemini-3.1-flash-live-preview"
     agent_name: str = "เจ้าหน้าที่ประชาสัมพันธ์"
     # How easily speech interrupts the agent: "strict" | "normal" | "off".
-    barge_in: str = "strict"
+    barge_in: str = "off"
     # Mic level (0..1) needed to interrupt in "strict" mode. Raise if nearby voices still cut in.
     barge_in_min_rms: float = 0.06
 

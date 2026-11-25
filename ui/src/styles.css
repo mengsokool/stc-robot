@@ -53,6 +53,14 @@ body { cursor: none; user-select: none; }
   transition: transform 90ms linear, box-shadow 90ms linear;
 }
 .orb[data-state="connecting"], .orb[data-state="thinking"] { animation: breathe 1.4s ease-in-out infinite; }
+/* Listening: a green ring says "your turn" (the mic is closed while the agent speaks). */
+.orb[data-state="idle"] {
+  outline: 6px solid #4ade80; outline-offset: 10px;
+  animation: listen 1.8s ease-in-out infinite;
+}
+@keyframes listen { 0%, 100% { outline-color: rgb(74 222 128 / 0.9); } 50% { outline-color: rgb(74 222 128 / 0.35); } }
+.talk__status { transition: color 200ms ease; }
+.orb[data-state="idle"] ~ .talk__status { color: #4ade80; font-weight: 600; font-size: 1.5rem; }
 .talk__name { margin: 0.5rem 0 0; font-size: clamp(1.5rem, 4vmin, 2.5rem); font-weight: 600; }
 .talk__status { margin: 0; font-size: 1.25rem; color: #d6d3d1; }
 .talk__tool {

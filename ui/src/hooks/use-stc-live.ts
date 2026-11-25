@@ -123,6 +123,15 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
   const notificationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idleSleepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rawToolsRef = useRef<ToolDeclaration[]>([]);
+  // Agent reply state for the mic gate: a reply is "active" from its first audio chunk until
+  // Gemini reports turnComplete/interrupted, and audio may keep playing after that.
+  const agentTurnActiveRef = useRef(false);
+  const agentPlayingRef = useRef(false);
+  // Set by interrupt(): drop the rest of the current reply that Gemini is still streaming.
+  const dropAgentAudioRef = useRef(false);
+  const syncMicGate = () => {
+    recorderRef.current?.setAgentSpeaking(agentTurnActiveRef.current || agentPlayingRef.current);
+  };
   const isPreloadingToolsRef = useRef<boolean>(false);
 
   const prefetchTools = useCallback(async () => {
@@ -215,6 +224,11 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
     if (playerRef.current) {
       playerRef.current.interrupt();
     }
+    // Gemini does not know we stopped locally; ignore the rest of this reply until it ends.
+    if (agentTurnActiveRef.current) dropAgentAudioRef.current = true;
+    agentTurnActiveRef.current = false;
+    agentPlayingRef.current = false;
+    syncMicGate();
     setOrbState("idle");
     addEvent("system", "ขัดจังหวะการพูด (Barge-in Interrupted)");
   }, [addEvent]);
@@ -306,6 +320,9 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
       }
 
       setIsConnecting(true);
+      agentTurnActiveRef.current = false;
+      agentPlayingRef.current = false;
+      dropAgentAudioRef.current = false;
       dismissNotification();
       resetIdleSleepTimer(40000);
       addEvent("system", "กำลังเริ่มเซสชัน PR Agent...", `Visitor: ${visitorType}, Voice: ${voiceName}`);
@@ -391,7 +408,8 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           setOrbState(isPlaying ? "speaking" : "idle");
           if (isPlaying) resetIdleSleepTimer(35000);
           // Stricter mic rules apply only while the agent is talking.
-          recorderRef.current?.setAgentSpeaking(isPlaying);
+          agentPlayingRef.current = isPlaying;
+          syncMicGate();
         }
       );
       playerRef.current = player;
@@ -471,6 +489,11 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           disconnect();
         },
         onAudioData: (base64Audio) => {
+          if (dropAgentAudioRef.current) return;
+          if (!agentTurnActiveRef.current) {
+            agentTurnActiveRef.current = true;
+            syncMicGate();
+          }
           player.playChunk(base64Audio);
         },
         onTextData: (text) => {
@@ -557,10 +580,16 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
         },
         onInterrupted: () => {
           player.interrupt();
+          agentTurnActiveRef.current = false;
+          dropAgentAudioRef.current = false;
+          syncMicGate();
           setOrbState("idle");
           addEvent("speech", "ผู้ใช้พูดแทรก (Barge-in detected)");
         },
         onTurnComplete: () => {
+          agentTurnActiveRef.current = false;
+          dropAgentAudioRef.current = false;
+          syncMicGate();
           playerRef.current?.resetTurn();
           setTimeout(() => {
             if (!playerRef.current?.isPlaying) {
