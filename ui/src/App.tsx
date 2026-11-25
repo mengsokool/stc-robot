@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type AgentSettings, type DaemonCommand, loadAgentSettings, useDaemon } from "./daemon";
 import { useStcLive } from "./hooks/use-stc-live";
+import { type FaceMode, RobotFace } from "./RobotFace";
 import { Slideshow } from "./Slideshow";
 
 // The mic is closed while the agent speaks (barge_in = "off"), so tell visitors when to talk
 // and give them a way to stop a long answer.
 const STATUS_TEXT = {
-  connecting: "กำลังเชื่อมต่อ…",
+  connecting: "กำลังเตรียมพร้อม…",
   idle: "พูดได้เลย",
   thinking: "กำลังคิด…",
   speaking: "แตะจอเพื่อหยุดพูด",
@@ -77,7 +78,13 @@ export function App() {
 
   const inConversation = live.isConnected || live.isConnecting;
   const status = live.isConnecting ? STATUS_TEXT.connecting : STATUS_TEXT[shownOrbState];
-  const level = Math.min(1, Math.max(live.audioVolumes.output, live.audioVolumes.input * 0.6));
+  const faceMode: FaceMode = live.isConnecting
+    ? "preparing"
+    : shownOrbState === "speaking"
+      ? "speaking"
+      : shownOrbState === "thinking"
+        ? "thinking"
+        : "listening";
 
   const onScreenTap = () => {
     if (!inConversation) daemon.send({ type: "manual_start" });
@@ -96,10 +103,12 @@ export function App() {
             if (shownOrbState === "speaking") live.interrupt();
           }}
         >
-          <div className="orb" data-state={live.isConnecting ? "connecting" : shownOrbState}
-            style={{ "--level": level } as React.CSSProperties} />
-          <h1 className="talk__name">{settings?.agentName ?? "เจ้าหน้าที่ประชาสัมพันธ์"}</h1>
-          <p className="talk__status">{status}</p>
+          <RobotFace
+            mode={faceMode}
+            speakLevel={live.audioVolumes.output}
+            listenLevel={live.audioVolumes.input}
+          />
+          <p className="talk__status" data-state={faceMode}>{status}</p>
           {live.toolNotification && (
             <p className="talk__tool">
               <strong>{live.toolNotification.title}</strong> {live.toolNotification.message}

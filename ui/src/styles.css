@@ -26,8 +26,6 @@ body { cursor: none; user-select: none; }
 }
 .muted { color: #a8a29e; font-size: 1rem; }
 
-.app--talking .slideshow { filter: blur(18px) brightness(0.35); transform: scale(1.05); }
-.slideshow { transition: filter 500ms ease, transform 500ms ease; }
 
 .hint {
   position: absolute; left: 50%; bottom: 2.5rem; transform: translateX(-50%);
@@ -37,41 +35,34 @@ body { cursor: none; user-select: none; }
   animation: breathe 3s ease-in-out infinite;
 }
 
-/* --- conversation ----------------------------------------------------- */
+/* --- conversation: robot face on pure black ------------------------- */
+.app--talking .slideshow { opacity: 0; }
+.slideshow { transition: opacity 400ms ease; }
+
 .talk {
-  position: absolute; inset: 0;
+  position: absolute; inset: 0; background: #000;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 1rem; text-align: center; padding: 2rem;
   animation: fade-in 300ms ease-out;
 }
-.orb {
-  --level: 0;
-  width: min(42vmin, 320px); aspect-ratio: 1; border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #fafaf9, #a8a29e 45%, #44403c 80%);
-  box-shadow: 0 0 calc(40px + var(--level) * 120px) rgb(250 250 249 / calc(0.15 + var(--level) * 0.5));
-  transform: scale(calc(1 + var(--level) * 0.18));
-  transition: transform 90ms linear, box-shadow 90ms linear;
+.face { width: min(100vw, 166vh); height: auto; max-height: 82vh; display: block; }
+.face__glow { transition: opacity 120ms linear; }
+
+.talk__status {
+  margin: 0; min-height: 2rem; font-size: 1.35rem; color: #a8a29e; letter-spacing: 0.01em;
+  transition: color 200ms ease;
 }
-.orb[data-state="connecting"], .orb[data-state="thinking"] { animation: breathe 1.4s ease-in-out infinite; }
-/* Listening: a green ring says "your turn" (the mic is closed while the agent speaks). */
-.orb[data-state="idle"] {
-  outline: 6px solid #4ade80; outline-offset: 10px;
-  animation: listen 1.8s ease-in-out infinite;
-}
-@keyframes listen { 0%, 100% { outline-color: rgb(74 222 128 / 0.9); } 50% { outline-color: rgb(74 222 128 / 0.35); } }
-.talk__status { transition: color 200ms ease; }
-.orb[data-state="idle"] ~ .talk__status { color: #4ade80; font-weight: 600; font-size: 1.5rem; }
-.talk__name { margin: 0.5rem 0 0; font-size: clamp(1.5rem, 4vmin, 2.5rem); font-weight: 600; }
-.talk__status { margin: 0; font-size: 1.25rem; color: #d6d3d1; }
+.talk__status[data-state="listening"] { color: #ffb36b; font-weight: 600; font-size: 1.6rem; }
 .talk__tool {
+  position: absolute; top: 1.5rem; left: 50%; transform: translateX(-50%);
   margin: 0; padding: 0.5rem 1rem; border-radius: 0.75rem;
-  background: rgb(255 255 255 / 0.08); font-size: 1rem; max-width: 36rem;
+  background: rgb(255 138 42 / 0.12); color: #fed7aa; font-size: 1rem; max-width: 36rem;
 }
 .talk__end {
-  margin-top: 1.5rem; padding: 0.9rem 2rem; border-radius: 999px; border: 1px solid #57534e;
-  background: rgb(12 12 11 / 0.6); color: inherit; font: inherit; font-size: 1.1rem;
+  position: absolute; bottom: 1.25rem; right: 1.25rem;
+  padding: 0.6rem 1.2rem; border-radius: 999px; border: 1px solid #292524;
+  background: transparent; color: #78716c; font: inherit; font-size: 0.95rem;
 }
-.talk__end:active { background: #292524; }
+.talk__end:active { background: #1c1917; color: #e7e5e4; }
 
 /* --- service indicators ---------------------------------------------- */
 .toast {
@@ -95,3 +86,11 @@ body { cursor: none; user-select: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* --- ?face preview ----------------------------------------------------- */
+.demo-bar { position: absolute; bottom: 1.25rem; left: 50%; transform: translateX(-50%); display: flex; gap: 0.5rem; }
+.demo-bar button {
+  padding: 0.5rem 1rem; border-radius: 999px; border: 1px solid #44403c;
+  background: transparent; color: #a8a29e; font: inherit; cursor: pointer;
+}
+.demo-bar button[data-active="true"] { border-color: #ffb36b; color: #ffb36b; }
