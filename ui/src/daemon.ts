@@ -86,6 +86,8 @@ export interface AgentSettings {
   voiceName: string;
   model: string;
   disabledTools: string[];
+  bargeIn: "strict" | "normal" | "off";
+  bargeInMinRms: number;
   hasKioskToken: boolean;
 }
 
@@ -98,6 +100,8 @@ export async function loadAgentSettings(): Promise<AgentSettings> {
     voiceName: robot.voiceName,
     model: robot.model,
     disabledTools: [],
+    bargeIn: robot.bargeIn ?? "strict",
+    bargeInMinRms: robot.bargeInMinRms ?? 0.06,
     hasKioskToken: robot.hasKioskToken,
   };
   if (!robot.hasKioskToken) return settings;

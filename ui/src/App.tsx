@@ -23,6 +23,8 @@ export function App() {
     voiceName: settings?.voiceName,
     model: settings?.model,
     disabledTools: settings?.disabledTools,
+    bargeIn: settings?.bargeIn,
+    bargeInMinRms: settings?.bargeInMinRms,
     autoPresence: false, // the daemon's camera decides when to start
   });
 

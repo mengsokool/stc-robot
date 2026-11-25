@@ -164,6 +164,8 @@ def create_app(config: Config) -> FastAPI:
             "visitorType": a.visitor_type,
             "voiceName": a.voice_name,
             "model": a.model,
+            "bargeIn": a.barge_in,
+            "bargeInMinRms": a.barge_in_min_rms,
             "hasKioskToken": bool(config.stc_link.kiosk_token),
         }
 

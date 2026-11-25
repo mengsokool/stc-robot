@@ -1,5 +1,6 @@
 /**
- * Copied from stc-link hooks/use-stc-live.ts (commit 5827c1c). Robot changes:
+ * Copied from stc-link hooks/use-stc-live.ts (commit 5827c1c, plus the barge-in
+ * options added after it). Robot changes:
  * - `disabledTools` option (respects tools turned off in STC Link's live config)
  * - no browser alert() on connection errors (the kiosk has no one to dismiss it);
  *   the error is exposed as `lastError` instead
@@ -7,7 +8,7 @@
  * STC Link and signs with the kiosk token, so no token lives in the browser.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AudioRecorder, AudioStreamPlayer } from "@/lib/voice/audio-streamer";
+import { AudioRecorder, AudioStreamPlayer, type BargeInMode } from "@/lib/voice/audio-streamer";
 import { GeminiLiveClient, type ToolDeclaration } from "@/lib/voice/gemini-live-client";
 import { PresenceDetector } from "@/lib/voice/presence-detector";
 import { type OrbTheme } from "@/lib/voice/themes";
@@ -23,6 +24,33 @@ export interface UseStcLiveOptions {
   disabledTools?: string[];
   kioskToken?: string;
   autoPresence?: boolean;
+  /**
+   * How easily speech interrupts the agent. "strict" (default) suits kiosks in busy places:
+   * Gemini's voice detection is less sensitive and, while the agent talks, the mic only passes
+   * loud sustained speech from someone at the device. "off" never interrupts the agent.
+   */
+  bargeIn?: BargeInMode;
+  /** Mic RMS (0..1) needed to interrupt in "strict" mode; raise it if nearby voices still cut in. */
+  bargeInMinRms?: number;
+}
+
+/** Gemini Live `realtimeInputConfig` for each barge-in mode (values verified against the Live API). */
+function realtimeInputConfigFor(mode: BargeInMode): Record<string, unknown> | undefined {
+  if (mode === "off") {
+    return { activityHandling: "NO_INTERRUPTION" };
+  }
+  if (mode === "strict") {
+    return {
+      automaticActivityDetection: {
+        startOfSpeechSensitivity: "START_SENSITIVITY_LOW",
+        endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
+        // Speech must last this long before it counts as the user starting to talk.
+        prefixPaddingMs: 300,
+        silenceDurationMs: 800,
+      },
+    };
+  }
+  return undefined;
 }
 
 export interface LiveLogEvent {
@@ -64,6 +92,8 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
     disabledTools,
     kioskToken,
     autoPresence = false,
+    bargeIn = "strict",
+    bargeInMinRms,
   } = options;
   const [lastError, setLastError] = useState<string | null>(null);
 
@@ -360,6 +390,8 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
         (isPlaying) => {
           setOrbState(isPlaying ? "speaking" : "idle");
           if (isPlaying) resetIdleSleepTimer(35000);
+          // Stricter mic rules apply only while the agent is talking.
+          recorderRef.current?.setAgentSpeaking(isPlaying);
         }
       );
       playerRef.current = player;
@@ -370,6 +402,8 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
       // 7. Initialize AudioRecorder with True VAD & Instant Speech Turn Signaling
       let lastInputVolTime = 0;
       const recorder = new AudioRecorder({
+        bargeIn,
+        bargeInMinRms,
         onAudioData: (base64PCM) => {
           if (clientRef.current) {
             clientRef.current.sendAudioChunk(base64PCM);
@@ -405,6 +439,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
         temperature,
         systemInstruction,
         tools,
+        realtimeInputConfig: realtimeInputConfigFor(bargeIn),
         onOpen: async () => {
           setIsConnected(true);
           setIsConnecting(false);
@@ -554,6 +589,8 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
     showNotification,
     visitorType,
     voiceName,
+    bargeIn,
+    bargeInMinRms,
   ]);
 
   // Stable ref callbacks so detector effect NEVER re-triggers during connections

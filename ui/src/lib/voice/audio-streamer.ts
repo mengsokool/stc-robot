@@ -10,7 +10,24 @@ export interface AudioRecorderOptions {
   onSpeechStart?: () => void;
   onSpeechEnd?: () => void;
   onDuckingStats?: (stats: { rms: number; gain: number; isSpeech: boolean }) => void;
+  /**
+   * How the mic behaves while the agent is speaking (see setAgentSpeaking):
+   * - "normal": same rules as when the agent is silent (any detected speech is sent and can interrupt)
+   * - "strict": only loud, sustained speech gets through, so a visitor right at the device can
+   *   interrupt but voices further away cannot (default)
+   * - "off": the mic is not sent at all while the agent speaks
+   */
+  bargeIn?: BargeInMode;
+  /** Minimum RMS (0..1) to count as barge-in speech in "strict" mode. */
+  bargeInMinRms?: number;
 }
+
+export type BargeInMode = "normal" | "strict" | "off";
+
+// Speech frames are ~21ms (1024 samples at 48kHz).
+const NORMAL_ONSET_FRAMES = 3; // ~65ms
+const BARGE_IN_ONSET_FRAMES = 12; // ~250ms of sustained loud speech
+export const DEFAULT_BARGE_IN_MIN_RMS = 0.06;
 
 export class AudioRecorder {
   private audioContext: AudioContext | null = null;
@@ -33,6 +50,17 @@ export class AudioRecorder {
   private consecutiveSpeechFrames = 0;
   private readonly MAX_PREROLL_CHUNKS = 8; // ~170ms pre-roll lookahead buffer
   private isMuted = false;
+  private bargeIn: BargeInMode = "strict";
+  private bargeInMinRms = DEFAULT_BARGE_IN_MIN_RMS;
+  private isAgentSpeaking = false;
+
+  /** Call when agent playback starts/stops so barge-in rules apply only while it talks. */
+  setAgentSpeaking(speaking: boolean) {
+    if (speaking === this.isAgentSpeaking) return;
+    this.isAgentSpeaking = speaking;
+    // Start counting from zero under the new rules.
+    this.consecutiveSpeechFrames = 0;
+  }
 
   setMuted(muted: boolean) {
     this.isMuted = muted;
@@ -58,6 +86,8 @@ export class AudioRecorder {
       this.onSpeechStart = options.onSpeechStart;
       this.onSpeechEnd = options.onSpeechEnd;
       this.onDuckingStats = options.onDuckingStats;
+      this.bargeIn = options.bargeIn ?? "strict";
+      this.bargeInMinRms = options.bargeInMinRms ?? DEFAULT_BARGE_IN_MIN_RMS;
     }
   }
 
@@ -113,6 +143,20 @@ export class AudioRecorder {
 
     this.processor.onaudioprocess = (e) => {
       if (this.isMuted) {
+        return;
+      }
+      if (this.isAgentSpeaking && this.bargeIn === "off") {
+        // Half-duplex: drop the mic entirely while the agent talks.
+        if (this.isSpeechActiveState) {
+          this.isSpeechActiveState = false;
+          this.onSpeechEnd?.();
+        }
+        this.isStreamingTurn = false;
+        this.preRollBuffer = [];
+        this.currentGain = 0;
+        this.trailingSilenceFrames = 0;
+        this.consecutiveSpeechFrames = 0;
+        this.onVolumeChange?.(0);
         return;
       }
       const inputBuffer = e.inputBuffer.getChannelData(0);
@@ -171,7 +215,14 @@ export class AudioRecorder {
       // C. Vocal formant band must clearly dominate over high-frequency background noise
       const isVocalDominant = avgVocal > 32 && (avgVocal > avgNoise * 1.35);
 
-      const isCurrentChunkSpeech = isAboveNoiseFloor && isVoiceHarmonic && isVocalDominant;
+      // D. While the agent is talking ("strict"), only a voice that is loud relative to both an
+      //    absolute floor and the room counts: someone at the device, not people nearby.
+      const isBargeInGated = this.isAgentSpeaking && this.bargeIn === "strict";
+      const isLoudEnoughToBargeIn =
+        !isBargeInGated || rms >= Math.max(this.bargeInMinRms, this.ambientNoiseFloor * 3.5);
+
+      const isCurrentChunkSpeech =
+        isAboveNoiseFloor && isVoiceHarmonic && isVocalDominant && isLoudEnoughToBargeIn;
       const now = Date.now();
 
       // Multi-frame onset confirmation to reject transient vehicle spikes:
@@ -182,7 +233,8 @@ export class AudioRecorder {
         this.consecutiveSpeechFrames = Math.max(0, this.consecutiveSpeechFrames - 1);
       }
 
-      const isConfirmedSpeech = this.consecutiveSpeechFrames >= 3;
+      const onsetFrames = isBargeInGated ? BARGE_IN_ONSET_FRAMES : NORMAL_ONSET_FRAMES;
+      const isConfirmedSpeech = this.consecutiveSpeechFrames >= onsetFrames;
 
       if (isConfirmedSpeech) {
         this.lastSpeechTime = now;

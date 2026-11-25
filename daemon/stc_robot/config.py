@@ -54,6 +54,10 @@ class AgentConfig:
     voice_name: str = "Kore"
     model: str = "models/gemini-3.1-flash-live-preview"
     agent_name: str = "เจ้าหน้าที่ประชาสัมพันธ์"
+    # How easily speech interrupts the agent: "strict" | "normal" | "off".
+    barge_in: str = "strict"
+    # Mic level (0..1) needed to interrupt in "strict" mode. Raise if nearby voices still cut in.
+    barge_in_min_rms: float = 0.06
 
 
 @dataclass
@@ -105,6 +109,9 @@ def load_config(path: Path | None) -> Config:
             config.ui_dir = _resolve_path(data.pop("ui_dir"), base_dir)
         if data:
             raise ValueError(f"Unknown config sections: {', '.join(data)}")
+
+    if config.agent.barge_in not in ("strict", "normal", "off"):
+        raise ValueError(f"agent.barge_in must be strict, normal or off (got {config.agent.barge_in!r})")
 
     # Secrets can come from the environment instead of the file.
     config.stc_link.kiosk_token = os.environ.get("STC_KIOSK_TOKEN", config.stc_link.kiosk_token).strip()

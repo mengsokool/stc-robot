@@ -19,6 +19,8 @@ export interface LiveClientConfig {
   temperature?: number;
   systemInstruction?: string;
   tools?: ToolDeclaration[];
+  /** Server-side voice activity detection / barge-in settings (Live API `realtimeInputConfig`). */
+  realtimeInputConfig?: Record<string, unknown>;
   onOpen?: () => void;
   onClose?: (event: CloseEvent) => void;
   onError?: (err: Event | Error) => void;
@@ -101,6 +103,10 @@ export class GeminiLiveClient {
       (setupMsg.setup as Record<string, unknown>).systemInstruction = {
         parts: [{ text: this.config.systemInstruction }]
       };
+    }
+
+    if (this.config.realtimeInputConfig) {
+      (setupMsg.setup as Record<string, unknown>).realtimeInputConfig = this.config.realtimeInputConfig;
     }
 
     if (this.config.tools && this.config.tools.length > 0) {
