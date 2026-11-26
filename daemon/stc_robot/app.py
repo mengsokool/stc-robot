@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
+from .base import BaseLink
 from .config import Config
 from .heartbeat import build_payload, send_heartbeat
 from .realtime import RealtimeListener
@@ -238,6 +239,15 @@ def create_app(config: Config) -> FastAPI:
                 last_sent_at, last_visible = now, visible(snapshot)
             await asyncio.sleep(0.5)
 
+    # ESP32 base controller (motors + distance sensors), if this robot has one.
+    base = BaseLink(config.base.port, config.base.baud) if config.base.port.strip().lower() != "none" else None
+
+    async def base_loop() -> None:
+        assert base is not None
+        while True:
+            base.tick()  # resends the drive command while moving (firmware watchdog: 300 ms)
+            await asyncio.sleep(0.1)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         nonlocal worker
@@ -250,6 +260,9 @@ def create_app(config: Config) -> FastAPI:
             )
             worker.start()
         tasks = [asyncio.create_task(tick_loop())]
+        if base:
+            base.start()
+            tasks.append(asyncio.create_task(base_loop()))
         if sync:
             log.info("posters and remote config come from STC Link (robot token set)")
             tasks += [asyncio.create_task(sync_loop()), asyncio.create_task(heartbeat_loop())]
@@ -271,6 +284,8 @@ def create_app(config: Config) -> FastAPI:
                     await task
             if worker:
                 worker.stop()
+            if base:
+                await asyncio.to_thread(base.stop)
             await http.aclose()
             for client in (robot_api, downloads):
                 if client:
@@ -303,7 +318,31 @@ def create_app(config: Config) -> FastAPI:
             "playlist": hub.playlist,
             "mediaSource": "stc_link" if sync else "local",
             "mediaSyncError": hub.media_sync_error,
+            "base": base.state.snapshot() if base else None,
         }
+
+    @app.post("/api/robot/estop")
+    async def robot_estop(request: Request) -> dict:
+        """Latch or release the motor E-stop on the ESP32 (local only: the server binds 127.0.0.1)."""
+        if not base:
+            raise HTTPException(404, "no base controller configured")
+        body = await request.json()
+        base.set_estop(bool(body.get("on", True)))
+        return {"base": base.state.snapshot()}
+
+    @app.post("/api/debug/drive")
+    async def debug_drive(request: Request) -> dict:
+        """Manual driving for bring-up: {"v": m/s, "w": rad/s}. Moves for 0.5 s per call,
+        so a client must keep calling (release the key = robot stops)."""
+        if not config.server.debug or not base:
+            raise HTTPException(404)
+        body = await request.json()
+        v, w = float(body.get("v", 0)), float(body.get("w", 0))
+        if v == 0 and w == 0:
+            base.halt()
+        else:
+            base.set_velocity(v, w, hold_seconds=0.5)
+        return {"base": base.state.snapshot()}
 
     @app.post("/api/debug/presence")
     async def debug_presence(request: Request) -> dict:

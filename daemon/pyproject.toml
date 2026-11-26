@@ -11,6 +11,7 @@ dependencies = [
   "fastapi>=0.115",
   "uvicorn[standard]>=0.30",
   "httpx>=0.27",
+  "pyserial>=3.5",  # ESP32 base controller over USB
 ]
 
 [project.optional-dependencies]

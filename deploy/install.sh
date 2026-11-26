@@ -17,7 +17,7 @@ CHROMIUM_PKG="chromium"
 apt-cache show chromium >/dev/null 2>&1 || CHROMIUM_PKG="chromium-browser"
 sudo apt-get install -y -qq python3-venv python3-picamera2 fonts-noto-core fonts-noto-ui-core \
   curl git nodejs npm "${CHROMIUM_PKG}"
-sudo usermod -aG video,audio "${USER_NAME}"
+sudo usermod -aG video,audio,dialout "${USER_NAME}"  # dialout: ESP32 base on /dev/ttyACM0
 
 echo "== Python daemon"
 # --system-site-packages so the apt picamera2 build is importable.

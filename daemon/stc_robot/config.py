@@ -68,12 +68,21 @@ class AgentConfig:
 
 
 @dataclass
+class BaseConfig:
+    # ESP32-S3 base controller (firmware/): "auto" finds it on USB, or a port name
+    # like "/dev/ttyACM0" / "COM5"; "none" for a robot without a moving base.
+    port: str = "auto"
+    baud: int = 115200
+
+
+@dataclass
 class Config:
     stc_link: StcLinkConfig = field(default_factory=StcLinkConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
     media: MediaConfig = field(default_factory=MediaConfig)
     presence: PresenceConfig = field(default_factory=PresenceConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
+    base: BaseConfig = field(default_factory=BaseConfig)
     ui_dir: Path = Path("../ui/dist")
     base_dir: Path = Path(".")
 
@@ -109,7 +118,7 @@ def load_config(path: Path | None) -> Config:
 
     if path and path.exists():
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-        for name in ("stc_link", "server", "media", "presence", "agent"):
+        for name in ("stc_link", "server", "media", "presence", "agent", "base"):
             if name in data:
                 _apply(getattr(config, name), data.pop(name), base_dir)
         if "ui_dir" in data:

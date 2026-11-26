@@ -59,3 +59,10 @@ barge_in = "off"
 # Mic level (0..1) needed to interrupt in strict mode. Raise (e.g. 0.09) if people nearby
 # still cut the agent off; lower (e.g. 0.04) if the visitor has to shout to interrupt.
 barge_in_min_rms = 0.06
+
+[base]
+# ESP32-S3 base controller (firmware/): motors, VL53L0X, US-100, motor relay.
+# "auto" finds it on USB; or a port such as "/dev/ttyACM0" (Linux) / "COM5" (Windows);
+# "none" for a robot without a moving base.
+port = "auto"
+baud = 115200
