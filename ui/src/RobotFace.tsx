@@ -94,7 +94,9 @@ function lerp(a: number, b: number, k: number) {
 export function RobotFace({ mode, speakLevel, listenLevel, eyesOnly = false, className }: Props) {
   const id = useId().replace(/:/g, "");
   const input = useRef({ mode, speakLevel, listenLevel });
-  input.current = { mode, speakLevel, listenLevel };
+  useEffect(() => {
+    input.current = { mode, speakLevel, listenLevel };
+  });
 
   const eyeL = useRef<SVGGElement>(null);
   const eyeR = useRef<SVGGElement>(null);
