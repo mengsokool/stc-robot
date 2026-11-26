@@ -7,3 +7,4 @@ node_modules/
 ui/dist/
 daemon/models/*.onnx
 media/
+dist-demo/
