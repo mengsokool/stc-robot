@@ -10,6 +10,7 @@ import uvicorn
 
 from .app import create_app
 from .config import load_config
+from .local_state import LocalState
 
 
 def main() -> None:
@@ -21,11 +22,15 @@ def main() -> None:
     # httpx logs every request at INFO; the manifest poll and heartbeat would flood the journal.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     config = load_config(args.config)
+    # Screen-side settings live next to config.toml (mode, PIN, paired token...).
+    local = LocalState.load(config.base_dir / "robot-local.json")
+    if not (config.base_dir / "robot-local.json").exists():
+        local.mode = config.roam.mode
     logging.getLogger(__name__).info(
         "media=%s ui=%s camera=%s stc_link=%s",
         config.media.dir, config.ui_dir, config.presence.camera, config.stc_link.base_url,
     )
-    uvicorn.run(create_app(config), host=config.server.host, port=config.server.port, log_level="info")
+    uvicorn.run(create_app(config, local), host=config.server.host, port=config.server.port, log_level="info")
 
 
 if __name__ == "__main__":

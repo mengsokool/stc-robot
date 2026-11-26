@@ -359,6 +359,7 @@ export class AudioRecorder {
 export class AudioStreamPlayer {
   private audioContext: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private volume = 1.0;
   private scheduledTime = 0;
   public isPlaying = false;
   private activeSources: Set<AudioBufferSourceNode> = new Set();
@@ -378,14 +379,22 @@ export class AudioStreamPlayer {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.audioContext = new AudioCtx({ sampleRate: 24000 });
       this.masterGain = this.audioContext.createGain();
-      this.masterGain.gain.setValueAtTime(1.0, this.audioContext.currentTime);
+      this.masterGain.gain.setValueAtTime(this.volume, this.audioContext.currentTime);
       this.masterGain.connect(this.audioContext.destination);
     }
     if (this.audioContext.state === "suspended") {
       void this.audioContext.resume();
     }
     if (this.masterGain && this.audioContext) {
-      this.masterGain.gain.setValueAtTime(1.0, this.audioContext.currentTime);
+      this.masterGain.gain.setValueAtTime(this.volume, this.audioContext.currentTime);
+    }
+  }
+
+  /** 0..1, the robot's volume setting from the staff menu. */
+  setVolume(volume: number) {
+    this.volume = Math.min(1, Math.max(0, volume));
+    if (this.masterGain && this.audioContext) {
+      this.masterGain.gain.setValueAtTime(this.volume, this.audioContext.currentTime);
     }
   }
 

@@ -53,7 +53,7 @@ def test_hub_overlay_applies_and_reverts_to_local_values():
     t = hub.state.timing
     assert (t.dwell_seconds, t.absent_seconds, t.cooldown_seconds) == (4, 30, 5)
     assert hub.presence_config.min_face_width_ratio == 0.2
-    assert config.presence.min_face_width_ratio == 0.07  # config.toml baseline untouched
+    assert config.presence.min_face_width_ratio == 0.08  # config.toml baseline untouched
     assert hub.image_seconds == 15
 
     # Not used as a context manager, so the lifespan (camera, sync loops) never starts.
@@ -62,5 +62,5 @@ def test_hub_overlay_applies_and_reverts_to_local_values():
 
     hub.apply_remote_config(RemoteConfig())
     assert hub.state.timing.dwell_seconds == config.presence.dwell_seconds
-    assert hub.presence_config.min_face_width_ratio == 0.07
+    assert hub.presence_config.min_face_width_ratio == 0.08
     assert hub.barge_in == "off" and hub.image_seconds == config.media.image_seconds

@@ -3,12 +3,14 @@
 
 // Distances in mm; -1 = no valid reading (sensor missing, out of range, or stale).
 struct Ranges {
-  int tof[3] = {-1, -1, -1};     // VL53L0X #1..#3 (~30-1200 mm)
-  int ultrasonic[2] = {-1, -1};  // US-100 #1, #2 (~20-4500 mm)
+  int tof[3] = {-1, -1, -1};     // VL53L0X cliff sensors, distance to the floor (~30-1200 mm)
+  bool cliff[3] = {false, false, false};  // edge / step down seen (or the sensor is broken)
+  int ultrasonic[2] = {-1, -1};  // US-100 #1 front (upper body), #2 rear (~20-4500 mm)
   bool tofInstalled[3] = {false, false, false};  // XSHUT pin configured
   bool tofOk[3] = {false, false, false};         // installed and answered on I2C
-  // Closest valid obstacle ahead, or -1 when nothing is seen.
-  int nearestFront() const;
+  int front() const { return ultrasonic[0]; }
+  int rear() const { return ultrasonic[1]; }
+  bool anyCliff() const { return cliff[0] || cliff[1] || cliff[2]; }
 };
 
 namespace sensors {

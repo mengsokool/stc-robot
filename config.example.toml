@@ -37,7 +37,16 @@ frame_width = 640
 frame_height = 480
 model_path = "daemon/models/face_detection_yunet_2023mar.onnx"
 score_threshold = 0.75
-min_face_width_ratio = 0.07 # ignore faces narrower than 7% of the frame (far away)
+# Who counts as "interested" (see daemon/stc_robot/engagement.py). Face sizes are a fraction
+# of the frame width and depend on the camera lens: stand where a visitor would and read
+# "largestFace" in /api/robot/state to calibrate.
+engage_face_width_ratio = 0.12  # greet only one person this close (~1.5 m), in front,
+center_zone = 0.6               #   inside the middle 60% of the picture,
+max_head_turn = 0.35            #   facing the robot, and standing still for dwell_seconds
+crowd_faces = 6                 # this many faces at once: don't greet on its own (taps still work)
+min_face_width_ratio = 0.08     # during a conversation: the visitor is still "here" down to this size
+max_session_seconds = 300       # token budget: end any conversation after 5 minutes
+max_greetings_per_hour = 30     # token budget: automatic greetings per hour (taps always work)
 dwell_seconds = 1.5         # visitor must stay this long before the robot greets
 absent_seconds = 8          # end the conversation after the visitor is gone this long
 cooldown_seconds = 20
@@ -66,3 +75,27 @@ barge_in_min_rms = 0.06
 # "none" for a robot without a moving base.
 port = "auto"
 baud = 115200
+
+[lidar]
+# YDLIDAR on the Pi's USB (adapter board with a CP210x chip).
+#   x4 = 128000 baud, needs a start command | x2 = 115200, streams by itself
+#   sim = built-in simulator for testing on a PC (also set [base] port = "sim") | none
+model = "none"
+port = "auto"               # auto = first CP210x, or e.g. "/dev/ttyUSB0"
+baud = 0                    # 0 = the model's default
+# Make 0 deg the robot's front: check with /debug/lidar (needs server.debug = true).
+angle_offset_deg = 0
+clockwise = true            # flip if left and right come out swapped
+min_range_m = 0.12          # raise if parts of the robot's own body show up in the scan
+max_range_m = 8.0
+
+[roam]
+# stationary = stay in one place | roam = wander the area while showing posters, stop when
+# a visitor is seen and talk standing still. STC Link's robot settings can override this.
+mode = "stationary"
+max_speed = 0.25            # m/s (the firmware caps it at 0.35 anyway)
+robot_width = 0.45          # m, widest part of the body
+body_radius = 0.28          # m, LiDAR centre to the furthest corner of the body
+stop_distance = 0.50        # m from the LiDAR centre: never drives closer than this
+slow_distance = 1.20        # m: full speed only with this much space ahead
+resume_seconds = 4          # wait after a visitor leaves / a conversation ends before moving again

@@ -5,8 +5,12 @@ only asks for a velocity and reads telemetry. Protocol: one JSON object per line
 
     daemon -> ESP32  {"cmd":"drive","v":0.2,"w":0.0}  resent at 10 Hz while moving
                      {"cmd":"stop"} / {"cmd":"estop","on":true|false} / {"cmd":"ping"}
-    ESP32 -> daemon  {"t":"hello","fw":...,"tof":[1,1,1]}
+                     {"cmd":"poweroff"}  the Pi is shutting down; the ESP32 cuts the main
+                                         relay once the Pi reports it has halted
+    ESP32 -> daemon  {"t":"hello","fw":...,"tof":[1,1,1],"haltPin":true,"button":true}
                      {"t":"tel","v":..,"w":..,"tof":[..],"us":[..],"near":..,"estop":..,...}
+                     {"t":"button","action":"press"}
+                     {"t":"power","state":"shutting_down","reason":"button"|"pi_halted"|"host"}
 
 The serial port is read in a background thread; everything else runs on the asyncio
 loop. If the ESP32 is unplugged, the link keeps retrying and the firmware's own
@@ -20,6 +24,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +62,8 @@ class BaseState:
     port: str | None = None
     firmware: str | None = None
     tof_ok: list[int] = field(default_factory=list)
+    halt_pin: bool | None = None   # Pi "halted" signal wired to the ESP32
+    power_button: bool | None = None
     telemetry: dict = field(default_factory=dict)
     telemetry_at: float = 0.0
     last_error: str | None = None
@@ -70,12 +77,17 @@ class BaseState:
             "firmware": self.firmware,
             "tofOk": self.tof_ok,
             "estop": t.get("estop"),
-            "nearestMm": t.get("near"),
-            "tofMm": t.get("tof"),
+            "nearestMm": t.get("near"),     # front ultrasonic (upper body)
+            "rearMm": t.get("rear"),        # rear ultrasonic
+            "cliff": t.get("cliff"),        # per cliff sensor: 1 = edge / step down (or broken)
+            "tofMm": t.get("tof"),          # cliff sensors: distance to the floor
             "ultrasonicMm": t.get("us"),
             "speed": {"v": t.get("v"), "w": t.get("w")},
             "battery": t.get("bat"),
             "motorPower": t.get("relay"),
+            "power": t.get("pwr"),
+            "haltPin": self.halt_pin,
+            "powerButton": self.power_button,
             "error": self.last_error,
         }
 
@@ -94,6 +106,8 @@ class BaseLink:
         self._target = (0.0, 0.0)
         self._target_until = 0.0
         self._last_sent_moving = False
+        # Called from the reader thread with "button" and "power" messages.
+        self.on_event: Callable[[dict], None] | None = None
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -122,6 +136,12 @@ class BaseLink:
         if on:
             self._target_until = 0.0
         self.send({"cmd": "estop", "on": bool(on)})
+
+    def poweroff(self) -> bool:
+        """Tell the ESP32 the Pi is about to shut down: it stops the motors and opens the
+        main relay once the Pi reports it has halted (or after its timeout)."""
+        self._target_until = 0.0
+        return self.send({"cmd": "poweroff"})
 
     def tick(self) -> None:
         """Call at ~10 Hz from the event loop: resends the drive command while moving."""
@@ -205,10 +225,16 @@ class BaseLink:
         elif kind == "hello":
             self.state.firmware = msg.get("fw")
             self.state.tof_ok = list(msg.get("tof") or [])
+            self.state.halt_pin = msg.get("haltPin")
+            self.state.power_button = msg.get("button")
             missing = [i + 1 for i, ok in enumerate(self.state.tof_ok) if not ok]
             if missing:
                 log.warning("VL53L0X not detected: #%s", ", #".join(map(str, missing)))
             log.info("base firmware %s", self.state.firmware)
+        elif kind in ("button", "power"):
+            log.info("base controller: %s", msg)
+            if self.on_event:
+                self.on_event(msg)
         elif kind == "err":
             self.state.last_error = str(msg.get("msg"))
             log.warning("base controller: %s", self.state.last_error)

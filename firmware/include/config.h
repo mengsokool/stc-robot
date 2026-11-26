@@ -8,18 +8,21 @@
 //  Set a pin to -1 when it is not wired.
 // ============================================================================
 
-// ---- I2C: VL53L0X (SDA/SCL shared, one XSHUT each; up to 3, -1 = not installed) ---
+// ---- I2C: VL53L0X CLIFF sensors (SDA/SCL shared, one XSHUT each, -1 = not installed) ---
+// Mounted in front of each drive wheel, looking DOWN at the floor, angled forward so the
+// spot lands >= 10 cm ahead of the wheel (the robot needs ~4 cm to stop from 0.25 m/s).
+// A reading much longer than the floor (or no reading at all) = edge / step down.
 #define PIN_I2C_SDA        40
 #define PIN_I2C_SCL        41
-#define PIN_TOF_XSHUT_1    38   // VL53L0X #1
-#define PIN_TOF_XSHUT_2    39   // VL53L0X #2
+#define PIN_TOF_XSHUT_1    38   // cliff sensor, LEFT wheel
+#define PIN_TOF_XSHUT_2    39   // cliff sensor, RIGHT wheel
 #define PIN_TOF_XSHUT_3    -1   // not installed
 
 // ---- 2x US-100 ultrasonic in TRIG/ECHO mode (jumper on the back REMOVED) --------
 // ECHO is 5V when the US-100 runs on 5V: keep the voltage divider (3.3k) on each ECHO.
-#define PIN_US1_TRIG       5    // US-100 #1
+#define PIN_US1_TRIG       5    // US-100 #1: FRONT, upper body (tables, shelves the LiDAR's plane misses)
 #define PIN_US1_ECHO       6
-#define PIN_US2_TRIG       7    // US-100 #2
+#define PIN_US2_TRIG       7    // US-100 #2: REAR (reversing)
 #define PIN_US2_ECHO       21
 // Never use GPIO 33-37 here: on the N16R8 they are wired to the octal PSRAM.
 #if PIN_US2_ECHO >= 33 && PIN_US2_ECHO <= 37
@@ -40,14 +43,34 @@
 #define PIN_R_ENC_A        10
 #define PIN_R_ENC_B        11
 
-// ---- Power / safety ----------------------------------------------------------
-// Relay that switches the 12V motor bus. Firmware opens it on E-stop and while no
-// host is talking to it. -1 if the relay is only driven by the button.
-#define PIN_MOTOR_RELAY    4    // IN of the 12V relay module
-#define RELAY_ACTIVE_LOW   0    // most blue relay modules switch on LOW: set 1 for those
+// ---- Main power (self-holding relay) -------------------------------------------
+// The push button feeds the battery to the 5V buck, the ESP32 boots and closes this
+// relay at once; the relay then keeps the WHOLE robot powered after the button is
+// released. Opening it switches everything off (Pi, ESP32, motors), so the firmware only
+// does that at the end of a shutdown (see src/power.h). E-stop never touches it.
+//
+// HARDWARE: add a 10k resistor from this pin to the level that CLOSES the relay
+// (3V3 for a high-trigger module, GND for a low-trigger one). The pin floats while the
+// ESP32 resets or is being flashed; without the resistor the robot would switch off.
+#define PIN_MAIN_RELAY     4    // IN of the main relay module
+#define RELAY_ACTIVE_LOW   0    // 1 for relay modules that switch on LOW
+// Pi 5 "safe to cut power" signal. In /boot/firmware/config.txt on the Pi:
+//   dtoverlay=gpio-poweroff,gpiopin=26
+// Pi GPIO26 (header pin 37) goes HIGH once the Pi has fully shut down.
+// Wire Pi GPIO26 -> this pin, plus a common GND. -1 = not wired (timeout only).
+#define PIN_PI_HALTED      42
+#define POWEROFF_DELAY_MS    3000    // after the Pi reports halted, before cutting
+#define POWEROFF_TIMEOUT_MS  60000   // cut anyway this long after a shutdown request
+// Power button sense: reads whether the button is pressed while the robot is on.
+// Needs its own signal (2nd pole of the button, or a diode/opto) because the relay
+// contacts keep the button's power side live. -1 = not wired.
+#define PIN_POWER_BUTTON   47
+#define BUTTON_ACTIVE_HIGH 1    // 1: pin goes HIGH (3V3) while pressed
+#define BUTTON_SHUTDOWN_MS  3000    // hold this long -> safe shutdown
+#define BUTTON_FORCE_OFF_MS 10000   // hold this long -> cut power now (system frozen)
 // Optional input that reads the E-stop button (LOW = pressed). -1 = not wired.
 #define PIN_ESTOP_SENSE    -1
-// Optional battery voltage through a divider into an ADC pin. -1 = not wired.
+// Optional battery voltage through a divider into an ADC1 pin (GPIO 13 is free). -1 = not wired.
 #define PIN_BATTERY_ADC    -1
 #define BATTERY_DIVIDER    5.7f  // (R1 + R2) / R2, e.g. 47k + 10k
 
@@ -71,8 +94,19 @@
 #define PWM_MIN_DUTY         0.12f   // below this the gear motors don't turn (deadband)
 
 // ---- Safety distances (mm) ------------------------------------------------------
-#define STOP_DISTANCE_MM     280     // forward motion is refused when anything is closer
-#define SLOW_DISTANCE_MM     700     // forward speed scales down from here to STOP_DISTANCE_MM
+// Front ultrasonic (upper body): forward motion is refused closer than STOP, slowed below SLOW.
+#define STOP_DISTANCE_MM     280
+#define SLOW_DISTANCE_MM     700
+// Rear ultrasonic: the same for reversing.
+#define REAR_STOP_DISTANCE_MM 250
+#define REAR_SLOW_DISTANCE_MM 600
+// Cliff sensors: distance from the sensor to flat floor along its beam. MEASURE IT on
+// your robot (telemetry "tof") and set it here. A reading longer than
+// CLIFF_FLOOR_MM + CLIFF_MARGIN_MM, or no valid reading for CLIFF_MISSING_MS, is a cliff:
+// the robot stops at once and may only reverse until the floor is back.
+#define CLIFF_FLOOR_MM       80
+#define CLIFF_MARGIN_MM      40      // tolerates rugs, thresholds and floor tiles
+#define CLIFF_MISSING_MS     120
 #define HOST_TIMEOUT_MS      300     // no drive command for this long -> stop (host crashed/unplugged)
 
 // ---- Speed controller (per wheel, on wheel speed in m/s) -------------------------

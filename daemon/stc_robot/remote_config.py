@@ -14,7 +14,7 @@ from dataclasses import dataclass
 log = logging.getLogger(__name__)
 
 BARGE_IN_MODES = ("off", "strict", "normal")
-MODES = ("stationary",)
+MODES = ("stationary", "roam")
 
 
 @dataclass(frozen=True)

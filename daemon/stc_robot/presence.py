@@ -1,7 +1,8 @@
 """Camera presence detection with OpenCV's YuNet face detector.
 
-Runs in a background thread at a low frame rate and reports whether a
-visitor is facing the robot (a face large enough to be close by).
+Runs in a background thread at a low frame rate and reports every face it sees
+(box + eye/nose landmarks). Whether anyone is actually interested is decided by
+engagement.py, which can follow the same person from frame to frame.
 """
 
 from __future__ import annotations
@@ -9,19 +10,22 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from .config import PresenceConfig
+from .engagement import Face
 
 log = logging.getLogger(__name__)
 
 
 @dataclass
 class Detection:
-    present: bool
+    present: bool          # a face at least min_face_width_ratio (kept for logs / old callers)
     faces: int
     largest_ratio: float
+    boxes: list[Face] = field(default_factory=list)
+    frame_width: int = 640
 
 
 class Camera:
@@ -108,9 +112,10 @@ class FaceDetector:
             self._size = (w, h)
         _, faces = self._net.detect(frame)
         if faces is None or len(faces) == 0:
-            return Detection(False, 0, 0.0)
-        largest = max(float(f[2]) for f in faces) / w
-        return Detection(largest >= self._cfg.min_face_width_ratio, len(faces), round(largest, 3))
+            return Detection(False, 0, 0.0, [], w)
+        boxes = [Face.from_yunet(f) for f in faces]
+        largest = max(b.w for b in boxes) / w
+        return Detection(largest >= self._cfg.min_face_width_ratio, len(boxes), round(largest, 3), boxes, w)
 
 
 class PresenceWorker:

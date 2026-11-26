@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STC Robot · LiDAR</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0d10; --panel:#14181d; --line:#262c33; --text:#e6e9ed; --dim:#8a939e;
+          --scan:#4fd1c5; --robot:#f6c453; --path:#7aa2ff; --warn:#ff6b6b; --ok:#5ee08a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, "Noto Sans Thai", sans-serif;
+         display:grid; grid-template-columns: 1fr 300px; height:100vh; }
+  canvas { width:100%; height:100%; display:block; }
+  aside { background:var(--panel); border-left:1px solid var(--line); padding:16px; overflow:auto; }
+  h1 { font-size:15px; margin:0 0 12px; letter-spacing:.02em; }
+  .row { display:flex; justify-content:space-between; gap:8px; padding:5px 0; border-bottom:1px solid var(--line); }
+  .row span:first-child { color:var(--dim); }
+  .tag { padding:1px 8px; border-radius:99px; font-size:12px; background:#222831; }
+  .tag.ok { background:#123522; color:var(--ok); } .tag.warn { background:#3a1717; color:var(--warn); }
+  .btns { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:14px 0; }
+  button { background:#1d232b; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 10px;
+           font:inherit; cursor:pointer; }
+  button:hover { border-color:#3a434e; } button.primary { background:#1f3b5c; border-color:#2d5482; }
+  .stop { grid-column: span 2; background:#4a1515; border-color:#7a2323; font-weight:600; }
+  .note { color:var(--dim); font-size:12px; margin-top:12px; }
+  .legend { display:flex; gap:12px; flex-wrap:wrap; font-size:12px; color:var(--dim); margin-top:8px; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<aside>
+  <h1>LiDAR + การเดินอัตโนมัติ</h1>
+  <div class="row"><span>LiDAR</span><span id="lidar">–</span></div>
+  <div class="row"><span>โหมดหุ่นยนต์</span><span id="robotMode">–</span></div>
+  <div class="row"><span>สถานะงาน</span><span id="mode">–</span></div>
+  <div class="row"><span>การเดิน</span><span id="roam">–</span></div>
+  <div class="row"><span>ความเร็ว v / w</span><span id="vw">–</span></div>
+  <div class="row"><span>ทางโล่งข้างหน้า</span><span id="free">–</span></div>
+  <div class="row"><span>ทิศที่เลือก</span><span id="heading">–</span></div>
+  <div class="row"><span>กันตก ซ้าย / ขวา</span><span id="cliff">–</span></div>
+  <div class="row"><span>Ultrasonic หน้า / หลัง</span><span id="us">–</span></div>
+  <div class="row" id="simRow" hidden><span>จำลอง: ระยะ / ชน / ตก</span><span id="sim">–</span></div>
+  <div class="btns">
+    <button class="primary" onclick="setMode('roam')">เริ่มเดิน</button>
+    <button onclick="setMode('stationary')">ยืนนิ่ง</button>
+    <button onclick="presence(true)">จำลอง: มีคนมา</button>
+    <button onclick="presence(false)">จำลอง: คนไป</button>
+    <button class="stop" onclick="estop()">หยุดฉุกเฉิน (E-stop)</button>
+    <button onclick="release()" style="grid-column:span 2">ปลด E-stop</button>
+  </div>
+  <div class="legend">
+    <span><i style="background:var(--scan)"></i>จุด LiDAR</span>
+    <span><i style="background:var(--robot)"></i>ตัวหุ่น</span>
+    <span><i style="background:var(--path)"></i>ทางที่เลือก</span>
+    <span><i style="background:var(--warn)"></i>ระยะหยุด / พื้นต่างระดับ</span>
+  </div>
+  <p class="note">ด้านหน้าหุ่นชี้ขึ้นบนเสมอ ถ้าวัตถุที่อยู่ตรงหน้าหุ่นจริงไปโผล่ด้านอื่น
+    ให้ปรับ <code>lidar.angle_offset_deg</code> ถ้าซ้าย-ขวากลับกัน ให้สลับ <code>lidar.clockwise</code></p>
+</aside>
+<script>
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+let data = null;
+const $ = (id) => document.getElementById(id);
+const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Debug": "1" },
+                                         body: JSON.stringify(body) });
+const setMode = (mode) => post("/api/debug/roam", { mode });
+const presence = (present) => post("/api/debug/presence", { present });
+const estop = () => post("/api/robot/estop", { on: true });
+const release = () => post("/api/robot/estop", { on: false });
+const REASONS = { stationary: "ยืนนิ่ง (โหมด stationary)", conversation: "กำลังคุย", cooldown: "พักหลังคุย",
+  visitor: "เจอคน — หยุดรอ", no_lidar: "ไม่มี LiDAR", no_base: "ไม่เจอ ESP32", estop: "E-stop", resuming: "รอเริ่มเดินต่อ" };
+const STATUS = { roaming: ["กำลังเดิน", "ok"], turning: ["หมุนหาทาง", ""], stuck: ["ติด — รอลองใหม่", "warn"],
+  too_close: ["มีของชิดตัว — หยุด", "warn"], no_lidar: ["ไม่มีข้อมูล LiDAR — หยุด", "warn"],
+  cliff: ["เจอขอบพื้น — ถอยแล้วเลี้ยวหนี", "warn"] };
+Object.assign(REASONS, { cliff_sensor: "เซนเซอร์กันตกไม่ตอบ — ไม่เดิน", power: "กำลังปิดเครื่อง" });
+
+function tag(text, cls = "") { return `<span class="tag ${cls}">${text}</span>`; }
+
+async function poll() {
+  try {
+    const r = await fetch("/api/debug/lidar", { cache: "no-store" });
+    if (r.ok) data = await r.json();
+  } catch (_) {}
+  render();
+  setTimeout(poll, 120);
+}
+
+function render() {
+  const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * dpr || cv.height !== h * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#0b0d10"; ctx.fillRect(0, 0, w, h);
+  if (!data) return;
+  const s = data.settings, roam = data.roam || {};
+  // Robot-centred view, front pointing up. 1 m grid.
+  const range = 4.5, scale = Math.min(w, h) / (2 * range), cx = w / 2, cy = h * 0.58;
+  const P = (x, y) => [cx - y * scale, cy - x * scale]; // robot x forward -> screen up, y left -> screen left
+  ctx.strokeStyle = "#1a1f25"; ctx.lineWidth = 1;
+  for (let m = 1; m <= 8; m++) { ctx.beginPath(); ctx.arc(cx, cy, m * scale, 0, Math.PI * 2); ctx.stroke(); }
+  ctx.fillStyle = "#4a535e"; ctx.font = "11px system-ui";
+  for (let m = 1; m <= 4; m++) ctx.fillText(`${m} m`, cx + 4, cy - m * scale - 3);
+
+  // Simulator: draw the world around the robot (transformed into the robot frame).
+  if (data.sim) {
+    const { x: rx, y: ry, th } = data.sim.pose, c = Math.cos(-th), sn = Math.sin(-th);
+    const W = (x, y) => { const dx = x - rx, dy = y - ry; return P(dx * c - dy * sn, dx * sn + dy * c); };
+    ctx.fillStyle = "rgba(255,107,107,0.14)"; ctx.strokeStyle = "rgba(255,107,107,0.6)"; ctx.lineWidth = 1;
+    for (const [x0, y0, x1, y1] of data.sim.holes || []) {
+      ctx.beginPath(); [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].forEach(([x, y], i) =>
+        (i ? ctx.lineTo : ctx.moveTo).call(ctx, ...W(x, y))); ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+    ctx.strokeStyle = "#39424d"; ctx.lineWidth = 2;
+    for (const [x1, y1, x2, y2] of data.sim.segments) {
+      ctx.beginPath(); ctx.moveTo(...W(x1, y1)); ctx.lineTo(...W(x2, y2)); ctx.stroke();
+    }
+    for (const o of data.sim.circles) {
+      const [px, py] = W(o.x, o.y); ctx.beginPath(); ctx.arc(px, py, o.r * scale, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  // Corridor along the chosen heading.
+  if (roam.active && roam.headingDeg !== undefined) {
+    const a = roam.headingDeg * Math.PI / 180, len = Math.max(0.3, roam.freeBestM || 0);
+    const half = s.robotWidth / 2 + 0.1, c = Math.cos(a), sn = Math.sin(a);
+    const pts = [[-sn * half, c * half], [len * c - sn * half, len * sn + c * half],
+                 [len * c + sn * half, len * sn - c * half], [sn * half, -c * half]];
+    ctx.fillStyle = "rgba(122,162,255,0.12)"; ctx.strokeStyle = "rgba(122,162,255,0.6)";
+    ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, ...P(x, y)));
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+  // Stop distance.
+  ctx.strokeStyle = "rgba(255,107,107,0.55)"; ctx.setLineDash([5, 5]);
+  ctx.beginPath(); ctx.arc(cx, cy, s.stopDistance * scale, Math.PI * 1.25, Math.PI * 1.75); ctx.stroke();
+  ctx.setLineDash([]);
+  // Scan points.
+  ctx.fillStyle = "#4fd1c5";
+  for (const [x, y] of data.points) { const [px, py] = P(x, y); ctx.fillRect(px - 1.5, py - 1.5, 3, 3); }
+  // Robot body + front arrow.
+  ctx.fillStyle = "rgba(246,196,83,0.18)"; ctx.strokeStyle = "#f6c453"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(cx, cy, s.bodyRadius * scale, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx, cy - s.bodyRadius * scale - 10); ctx.lineTo(cx - 7, cy - s.bodyRadius * scale + 2);
+  ctx.lineTo(cx + 7, cy - s.bodyRadius * scale + 2); ctx.closePath(); ctx.fillStyle = "#f6c453"; ctx.fill();
+
+  // Panel.
+  const l = data.lidar;
+  $("lidar").innerHTML = !l ? tag("ไม่ได้ตั้งค่า", "warn")
+    : l.scanning ? tag(`${l.model} · ${l.scanHz} Hz · ${l.points} จุด`, "ok") : tag(l.error || "ไม่มีข้อมูล", "warn");
+  $("robotMode").innerHTML = tag(data.robotMode === "roam" ? "เดิน (roam)" : "ยืนนิ่ง", data.robotMode === "roam" ? "ok" : "");
+  $("mode").textContent = { signage: "โชว์โปสเตอร์", conversation: "กำลังคุย", cooldown: "พักหลังคุย" }[data.mode] || data.mode;
+  if (roam.active) {
+    const [t, cls] = STATUS[roam.status] || [roam.status, ""];
+    $("roam").innerHTML = tag(t, cls);
+    $("vw").textContent = `${roam.v.toFixed(2)} m/s · ${roam.w.toFixed(2)} rad/s`;
+    $("free").textContent = `${roam.freeAheadM} m`;
+    $("heading").textContent = `${roam.headingDeg}° (สุ่มไป ${roam.wanderDeg}°)`;
+  } else {
+    $("roam").innerHTML = tag(REASONS[roam.reason] || roam.reason || "–");
+    $("vw").textContent = "0 · 0"; $("free").textContent = "–"; $("heading").textContent = "–";
+  }
+  const b = data.base;
+  const mm = (v) => (typeof v === "number" && v >= 0 ? `${(v / 10).toFixed(0)} ซม.` : "–");
+  $("cliff").innerHTML = !b || !b.connected ? "–" : (b.cliff || []).map((c, i) =>
+    tag(c ? "ขอบ!" : `พื้น ${mm((b.tofMm || [])[i])}`, c ? "warn" : "ok")).join(" ") || "ไม่ได้ติดตั้ง";
+  $("us").textContent = !b || !b.connected ? "–" : `${mm(b.nearestMm)} / ${mm(b.rearMm)}`;
+  $("simRow").hidden = !data.sim;
+  if (data.sim) $("sim").innerHTML = `${data.sim.distanceM} m · ` +
+    tag(`ชน ${data.sim.collisions}`, data.sim.collisions ? "warn" : "ok") + " " +
+    tag(`ตก ${data.sim.falls}`, data.sim.falls ? "warn" : "ok");
+}
+addEventListener("resize", render);
+poll();
+</script>
+</body>
+</html>

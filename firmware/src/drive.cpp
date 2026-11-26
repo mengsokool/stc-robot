@@ -134,7 +134,7 @@ void DiffDrive::stopNow() {
   right_.stop();
 }
 
-void DiffDrive::update(float dt, float forwardCap, bool allowed) {
+void DiffDrive::update(float dt, float forwardCap, float reverseCap, bool turnAllowed, bool allowed) {
   if (!allowed) {
     stopNow();
     left_.enable(false);
@@ -144,16 +144,19 @@ void DiffDrive::update(float dt, float forwardCap, bool allowed) {
   left_.enable(true);
   right_.enable(true);
 
-  // Obstacles only limit forward motion: backing away and turning stay possible.
-  float v = targetV_ > 0 ? targetV_ * forwardCap : targetV_;
-  float w = targetW_;
+  // Front sensors limit forward motion, the rear sensor limits reversing.
+  float v = targetV_ > 0 ? targetV_ * forwardCap : targetV_ * reverseCap;
+  float w = turnAllowed ? targetW_ : 0.f;
 
   // Braking (towards zero) may be faster than accelerating.
   float accel = MAX_ACCEL_MPS2 * dt;
   float vStep = (fabsf(v) < fabsf(cmdV_)) ? accel * 2.5f : accel;
   cmdV_ = approach(cmdV_, v, vStep);
   cmdW_ = approach(cmdW_, w, (MAX_ACCEL_MPS2 / (TRACK_WIDTH_M / 2)) * dt);
-  if (forwardCap <= 0.f && cmdV_ > 0) cmdV_ = 0;  // hard stop at the stop distance
+  // Hard stops: no ramp when something is at the stop distance or a wheel nears an edge.
+  if (forwardCap <= 0.f && cmdV_ > 0) cmdV_ = 0;
+  if (reverseCap <= 0.f && cmdV_ < 0) cmdV_ = 0;
+  if (!turnAllowed) cmdW_ = 0;
 
   float half = TRACK_WIDTH_M / 2;
   left_.update(cmdV_ - cmdW_ * half, dt);

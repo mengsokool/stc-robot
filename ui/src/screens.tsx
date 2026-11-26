@@ -45,14 +45,28 @@ export function Dock({
 }
 
 /** No posters yet: the robot itself is the screen, idling and inviting a chat. */
-export function IdleHero({ noticed, dwellSeconds }: { noticed: boolean; dwellSeconds: number }) {
+export function IdleHero({
+  noticed,
+  dwellSeconds,
+  paused = false,
+}: {
+  noticed: boolean;
+  dwellSeconds: number;
+  paused?: boolean;
+}) {
   return (
     <div className="hero" data-noticed={noticed}>
       <div className="stage-bg" aria-hidden />
       <RobotFace className="face hero__face" mode={noticed ? "curious" : "idle"} speakLevel={0} listenLevel={0} />
       <div className="hero__caption">
-        <strong>{noticed ? "เห็นคุณแล้ว!" : "สวัสดี มีอะไรให้ช่วยไหม"}</strong>
-        <span>{noticed ? "รอแป๊บนึงนะ กำลังจะทักทาย…" : "แตะหน้าจอ หรือยืนหน้ากล้อง เพื่อคุยกับเรา"}</span>
+        <strong>{paused ? "พักงานชั่วคราว" : noticed ? "เห็นคุณแล้ว!" : "สวัสดี มีอะไรให้ช่วยไหม"}</strong>
+        <span>
+          {paused
+            ? "เดี๋ยวกลับมาให้บริการนะ"
+            : noticed
+              ? "รอแป๊บนึงนะ กำลังจะทักทาย…"
+              : "แตะหน้าจอ หรือยืนหน้ากล้อง เพื่อคุยกับเรา"}
+        </span>
         {noticed && (
           <span className="hero__countdown" style={{ animationDuration: `${dwellSeconds}s` }} aria-hidden />
         )}

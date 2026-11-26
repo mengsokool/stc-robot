@@ -1,25 +1,35 @@
 // STC Robot base controller (ESP32-S3).
 //
-// The ESP32 owns everything that must stay safe even if the mini PC hangs:
+// The ESP32 owns everything that must stay safe even if the Pi hangs:
 //   - motors only move while the host keeps sending drive commands (HOST_TIMEOUT_MS),
-//   - forward speed is capped by the nearest obstacle (VL53L0X x2 + US-100 x2),
-//   - E-stop (command or optional button input) stops the motors and opens the relay.
+//   - cliff sensors (VL53L0X x2, looking down in front of the wheels): an edge stops the
+//     robot at once; it may then only reverse straight back,
+//   - forward speed is capped by the front ultrasonic, reversing by the rear one,
+//   - E-stop (command or optional button input) disables the motor drivers,
+//   - main power: closes the self-holding relay at boot and opens it only at the end of
+//     a shutdown, once the Pi has halted (src/power.h).
 //
 // Protocol: one JSON object per line over USB CDC.
 //   host -> robot  {"cmd":"drive","v":0.2,"w":0.0}   m/s, rad/s; resend at >= 5 Hz
 //                  {"cmd":"stop"}
 //                  {"cmd":"estop","on":true}          latched until {"cmd":"estop","on":false}
 //                  {"cmd":"ping"}                     -> hello
-//   robot -> host  {"t":"hello","fw":"0.1.0","tof":[1,1]}   one entry per installed VL53L0X
+//                  {"cmd":"poweroff"}                 the Pi is shutting down: cut power once it has halted
+//                  {"cmd":"poweroff","cancel":true}   the Pi could not shut down after all
+//   robot -> host  {"t":"hello","fw":"0.2.0","tof":[1,1],"haltPin":true,"button":true}
 //                  {"t":"tel",...}                     TELEMETRY_HZ, see sendTelemetry()
+//                  {"t":"button","action":"press"}    short press of the power button
+//                  {"t":"power","state":"shutting_down","reason":"button"|"pi_halted"|"host"}
+//                  {"t":"power","state":"off"}        last words before the relay opens
 //                  {"t":"err","msg":"..."}
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include "config.h"
 #include "drive.h"
+#include "power.h"
 #include "sensors.h"
 
-static const char* kFirmwareVersion = "0.1.0";
+static const char* kFirmwareVersion = "0.2.0";
 
 Wheel leftWheel(PIN_L_RPWM, PIN_L_LPWM, PIN_L_EN, PIN_L_ENC_A, PIN_L_ENC_B,
                 LEFT_MOTOR_INVERT, LEFT_ENCODER_INVERT);
@@ -30,17 +40,10 @@ DiffDrive drive(leftWheel, rightWheel);
 static bool estopLatched = false;   // set by the host
 static uint32_t lastDriveMs = 0;    // last drive command
 static uint32_t lastHostMs = 0;     // last message of any kind
-static bool relayClosed = false;
 static char lineBuf[256];
 static size_t lineLen = 0;
 
 // ------------------------------------------------------------------- helpers
-static void setRelay(bool closed) {
-  relayClosed = closed;
-  if (PIN_MOTOR_RELAY < 0) return;
-  digitalWrite(PIN_MOTOR_RELAY, (closed ^ RELAY_ACTIVE_LOW) ? HIGH : LOW);
-}
-
 static bool estopButtonPressed() {
   return PIN_ESTOP_SENSE >= 0 && digitalRead(PIN_ESTOP_SENSE) == LOW;
 }
@@ -50,12 +53,21 @@ static float batteryVolts() {
   return analogReadMilliVolts(PIN_BATTERY_ADC) / 1000.0f * BATTERY_DIVIDER;
 }
 
-// Forward speed multiplier from the nearest obstacle: 1 = free, 0 = stop.
-static float forwardCap(int nearestMm) {
-  if (nearestMm < 0) return 1.f;  // nothing seen
-  if (nearestMm <= STOP_DISTANCE_MM) return 0.f;
-  if (nearestMm >= SLOW_DISTANCE_MM) return 1.f;
-  return float(nearestMm - STOP_DISTANCE_MM) / float(SLOW_DISTANCE_MM - STOP_DISTANCE_MM);
+// Speed multiplier from an obstacle distance: 1 = free, 0 = stop.
+static float speedCap(int mm, int stopMm, int slowMm) {
+  if (mm < 0) return 1.f;  // nothing seen
+  if (mm <= stopMm) return 0.f;
+  if (mm >= slowMm) return 1.f;
+  return float(mm - stopMm) / float(slowMm - stopMm);
+}
+
+static float forwardCap(const Ranges& r) {
+  if (r.anyCliff()) return 0.f;
+  return speedCap(r.front(), STOP_DISTANCE_MM, SLOW_DISTANCE_MM);
+}
+
+static float reverseCap(const Ranges& r) {
+  return speedCap(r.rear(), REAR_STOP_DISTANCE_MM, REAR_SLOW_DISTANCE_MM);
 }
 
 static void sendJson(JsonDocument& doc) {
@@ -78,10 +90,20 @@ static void sendHello(const Ranges& r) {
   JsonArray tof = doc["tof"].to<JsonArray>();
   for (int i = 0; i < 3; i++)
     if (r.tofInstalled[i]) tof.add(r.tofOk[i] ? 1 : 0);
+  doc["haltPin"] = power::haltSignalWired();
+  doc["button"] = power::buttonWired();
   sendJson(doc);
 }
 
-static void sendTelemetry(const Ranges& r, float cap, bool hostAlive, bool estop) {
+static void sendPowerState() {
+  JsonDocument doc;
+  doc["t"] = "power";
+  doc["state"] = "shutting_down";
+  doc["reason"] = power::reason();
+  sendJson(doc);
+}
+
+static void sendTelemetry(const Ranges& r, float cap, bool hostAlive, bool estop, bool motorsOn) {
   JsonDocument doc;
   doc["t"] = "tel";
   doc["ms"] = millis();
@@ -98,13 +120,19 @@ static void sendTelemetry(const Ranges& r, float cap, bool hostAlive, bool estop
   JsonArray tof = doc["tof"].to<JsonArray>();
   for (int i = 0; i < 3; i++)
     if (r.tofInstalled[i]) tof.add(r.tof[i]);
+  JsonArray cliff = doc["cliff"].to<JsonArray>();
+  for (int i = 0; i < 3; i++)
+    if (r.tofInstalled[i]) cliff.add(r.cliff[i] ? 1 : 0);
   JsonArray us = doc["us"].to<JsonArray>();
   for (int mm : r.ultrasonic) us.add(mm);
-  doc["near"] = r.nearestFront();
+  doc["near"] = r.front();  // front ultrasonic (name kept for the daemon)
+  doc["rear"] = r.rear();
   doc["cap"] = serialized(String(cap, 2));
   doc["estop"] = estop;
   doc["host"] = hostAlive;
-  doc["relay"] = relayClosed;
+  doc["relay"] = motorsOn;  // motor drivers enabled (name kept for the daemon)
+  doc["pwr"] = power::shuttingDown() ? "shutting_down" : "on";
+  doc["btn"] = power::buttonPressed();
   float bat = batteryVolts();
   if (isnan(bat)) doc["bat"] = nullptr;
   else doc["bat"] = serialized(String(bat, 2));
@@ -137,6 +165,16 @@ static void handleLine(const char* line, const Ranges& r) {
     if (estopLatched) drive.stopNow();
   } else if (strcmp(cmd, "ping") == 0) {
     sendHello(r);
+  } else if (strcmp(cmd, "poweroff") == 0) {
+    if (doc["cancel"] | false) {
+      power::cancelShutdown();
+    } else {
+      drive.stopNow();
+      if (!power::shuttingDown()) {
+        power::requestShutdown("host");
+        sendPowerState();
+      }
+    }
   } else {
     sendError("unknown cmd");
   }
@@ -162,9 +200,8 @@ static void readSerial(const Ranges& r) {
 
 // ------------------------------------------------------------------- main
 void setup() {
-  // Motor power off first, before anything else can go wrong.
-  if (PIN_MOTOR_RELAY >= 0) pinMode(PIN_MOTOR_RELAY, OUTPUT);
-  setRelay(false);
+  // Hold the main power on first: the visitor is still pressing the power button.
+  power::begin();
   if (PIN_ESTOP_SENSE >= 0) pinMode(PIN_ESTOP_SENSE, INPUT_PULLUP);
 
   Serial.begin(115200);
@@ -181,22 +218,43 @@ void loop() {
   const Ranges& r = sensors::poll();
   readSerial(r);
 
+  switch (power::poll()) {
+    case power::Event::ButtonPress: {
+      JsonDocument doc;
+      doc["t"] = "button";
+      doc["action"] = "press";
+      sendJson(doc);
+      break;
+    }
+    case power::Event::ShutdownRequested:
+      sendPowerState();
+      break;
+    case power::Event::None:
+      break;
+  }
+
   const bool estop = estopLatched || estopButtonPressed();
   const bool driving = now - lastDriveMs < HOST_TIMEOUT_MS;
-  // Keep motor power on while a host is around (avoids relay chatter between commands);
-  // cut it on E-stop or when the host has been silent for a few seconds.
+  // Motor drivers stay enabled while a host is around (no enable chatter between commands)
+  // and switch off on E-stop, during shutdown, or when the host has been silent a while.
   const bool hostAlive = now - lastHostMs < 3000;
-  setRelay(!estop && hostAlive);
+  const bool motorsOn = !estop && hostAlive && !power::shuttingDown();
+
+  // A wheel is near an edge: stop right now, don't wait for the next control tick.
+  static bool wasCliff = false;
+  const bool cliff = r.anyCliff();
+  if (cliff && !wasCliff) drive.stopNow();
+  wasCliff = cliff;
 
   if (now - lastControlMs >= 1000 / CONTROL_HZ) {
     float dt = (now - lastControlMs) / 1000.0f;
     lastControlMs = now;
     if (!driving) drive.setTarget(0, 0);  // watchdog: no fresh command -> stop
-    drive.update(dt, forwardCap(r.nearestFront()), !estop && relayClosed);
+    drive.update(dt, forwardCap(r), reverseCap(r), !cliff, motorsOn);
   }
 
   if (now - lastTelemetryMs >= 1000 / TELEMETRY_HZ) {
     lastTelemetryMs = now;
-    sendTelemetry(r, forwardCap(r.nearestFront()), hostAlive, estop);
+    sendTelemetry(r, forwardCap(r), hostAlive, estop, motorsOn);
   }
 }

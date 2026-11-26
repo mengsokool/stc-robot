@@ -31,8 +31,9 @@ class DiffDrive {
   DiffDrive(Wheel& left, Wheel& right) : left_(left), right_(right) {}
   void begin();
   void setTarget(float v, float w);  // m/s, rad/s (clamped to limits)
-  // forwardCap: 0..1 multiplier for forward speed from the obstacle sensors.
-  void update(float dt, float forwardCap, bool allowed);
+  // forwardCap / reverseCap: 0..1 speed multipliers from the front / rear sensors.
+  // turnAllowed = false (cliff under a wheel): no rotation, only straight reversing.
+  void update(float dt, float forwardCap, float reverseCap, bool turnAllowed, bool allowed);
   void stopNow();                    // immediate stop, also clears the target
   float measuredV() const;
   float measuredW() const;

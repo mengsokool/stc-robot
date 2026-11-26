@@ -26,6 +26,8 @@ export interface LiveClientConfig {
   onError?: (err: Event | Error) => void;
   onAudioData?: (base64Audio: string) => void;
   onTextData?: (text: string) => void;
+  /** Text of what the agent is saying, in pieces as it speaks (turns on output transcription). */
+  onOutputTranscript?: (text: string) => void;
   onToolCall?: (call: { id: string; name: string; args: Record<string, unknown> }) => void;
   onInterrupted?: () => void;
   onTurnComplete?: () => void;
@@ -99,6 +101,10 @@ export class GeminiLiveClient {
       }
     };
 
+    if (this.config.onOutputTranscript) {
+      (setupMsg.setup as Record<string, unknown>).outputAudioTranscription = {};
+    }
+
     if (this.config.systemInstruction) {
       (setupMsg.setup as Record<string, unknown>).systemInstruction = {
         parts: [{ text: this.config.systemInstruction }]
@@ -151,6 +157,11 @@ export class GeminiLiveClient {
             this.config.onTextData?.(part.text);
           }
         }
+      }
+
+      const spoken = msg.serverContent?.outputTranscription?.text;
+      if (typeof spoken === "string" && spoken) {
+        this.config.onOutputTranscript?.(spoken);
       }
 
       // Check tool call from server

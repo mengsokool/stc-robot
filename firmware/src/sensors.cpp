@@ -12,19 +12,29 @@ const int kXshut[3] = {PIN_TOF_XSHUT_1, PIN_TOF_XSHUT_2, PIN_TOF_XSHUT_3};
 const uint8_t kAddress[3] = {0x30, 0x31, 0x32};
 VL53L0X tof[3];
 uint32_t tofReadAt[3] = {0, 0, 0};
+uint32_t tofFloorAt[3] = {0, 0, 0};  // last reading that looked like floor
 
 Ranges ranges;
 
 void pollTof() {
   uint32_t now = millis();
   for (int i = 0; i < 3; i++) {
-    if (!ranges.tofOk[i]) continue;
+    if (!ranges.tofInstalled[i]) continue;
+    if (!ranges.tofOk[i]) {
+      ranges.cliff[i] = true;  // fail safe: a broken cliff sensor can't see the edge
+      continue;
+    }
     // Continuous mode at ~33 ms; read only when a new result should be waiting.
-    if (now - tofReadAt[i] < 35) continue;
-    uint16_t mm = tof[i].readRangeContinuousMillimeters();
-    tofReadAt[i] = now;
-    bool valid = !tof[i].timeoutOccurred() && mm >= 30 && mm < 1300;
-    ranges.tof[i] = valid ? mm : -1;
+    if (now - tofReadAt[i] >= 35) {
+      uint16_t mm = tof[i].readRangeContinuousMillimeters();
+      tofReadAt[i] = now;
+      // Up to ~2 m: a long reading is exactly what a drop looks like.
+      bool valid = !tof[i].timeoutOccurred() && mm < 2000;
+      ranges.tof[i] = valid ? mm : -1;
+      if (valid && mm <= CLIFF_FLOOR_MM + CLIFF_MARGIN_MM) tofFloorAt[i] = now;
+    }
+    // Floor too far away, or no echo at all (a drop, or a black surface): stop.
+    ranges.cliff[i] = now - tofFloorAt[i] > CLIFF_MISSING_MS;
   }
 }
 
@@ -88,15 +98,6 @@ void pollSonar() {
 }
 }  // namespace
 
-int Ranges::nearestFront() const {
-  int best = -1;
-  for (int i = 0; i < 3; i++)
-    if (tof[i] >= 0 && (best < 0 || tof[i] < best)) best = tof[i];
-  for (int i = 0; i < 2; i++)
-    if (ultrasonic[i] >= 0 && (best < 0 || ultrasonic[i] < best)) best = ultrasonic[i];
-  return best;
-}
-
 namespace sensors {
 void begin() {
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
@@ -119,6 +120,7 @@ void begin() {
       tof[i].setMeasurementTimingBudget(33000);
       tof[i].startContinuous();
       ranges.tofOk[i] = true;
+      tofFloorAt[i] = millis();  // grace period until the first readings arrive
     } else {
       ranges.tofOk[i] = false;
       pinMode(kXshut[i], OUTPUT);

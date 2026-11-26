@@ -2,7 +2,10 @@
 narrow proxy to STC Link's live agent API (so the robot/kiosk token stays on the daemon).
 
 With stc_link.robot_token set, posters and some settings come from STC Link (see sync.py
-and remote_config.py) and a heartbeat reports the robot's status back."""
+and remote_config.py) and a heartbeat reports the robot's status back.
+
+In "roam" mode the robot wanders while showing posters (roam.py, LiDAR in lidar.py) and
+stops as soon as it sees a visitor, so the greeting and the conversation happen standing still."""
 
 from __future__ import annotations
 
@@ -13,22 +16,30 @@ import json
 import logging
 import time
 from collections import deque
+from pathlib import Path
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .base import BaseLink
 from .config import Config
 from .heartbeat import build_payload, send_heartbeat
+from .lidar import LidarConfigView, LidarLink
+from .local_state import LocalState, PinGate
+from . import staff as staff_api
+from .power import PowerManager
 from .realtime import RealtimeListener
 from .media import scan_playlist
+from .engagement import EngagementSettings, EngagementTracker, Face
 from .presence import Detection, PresenceWorker
 from .remote_config import RemoteConfig
-from .state import Command, RobotState, Timing
+from .roam import Navigator, RoamSettings
+from .sim import SimBase, SimLidar, SimRunner, SimWorld
+from .state import Command, Mode, RobotState, Timing
 from .sync import MediaSync
 
 log = logging.getLogger(__name__)
@@ -49,15 +60,19 @@ def _pick(remote, local):
 class Hub:
     """Owns the state machine and fans state out to connected UI clients."""
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, local: LocalState | None = None):
         p = config.presence
         self.config = config
+        # Screen-side settings (mode, PIN, setup done...). Default mode from config.toml.
+        self.local = local or LocalState(mode=config.roam.mode)
         self.state = RobotState(
             timing=Timing(
                 dwell_seconds=p.dwell_seconds,
                 absent_seconds=p.absent_seconds,
                 cooldown_seconds=p.cooldown_seconds,
                 session_start_timeout_seconds=p.session_start_timeout_seconds,
+                max_session_seconds=p.max_session_seconds,
+                max_greetings_per_hour=p.max_greetings_per_hour,
             ),
             mode_since=time.monotonic(),
         )
@@ -71,6 +86,37 @@ class Hub:
         self.presence_error: str | None = None
         self.media_sync_error: str | None = None
         self._recent: deque[bool] = deque(maxlen=3)
+        self.engagement = EngagementTracker(EngagementSettings(
+            engage_width=p.engage_face_width_ratio,
+            talk_width=p.min_face_width_ratio,
+            center_zone=p.center_zone,
+            max_yaw=p.max_head_turn,
+            crowd_faces=p.crowd_faces,
+        ))
+        # Filled in by the roam loop; shown in the state snapshot and the debug view.
+        self.roam: dict = {"active": False, "reason": "stationary"}
+        self.power = None  # PowerManager, set by create_app
+        # At every boot the screen asks which mode to run (auto-picks the last one).
+        self.awaiting_choice = True
+        self.menu_open = False   # staff menu open: hold still, don't greet
+        self.ui_dirty = False    # tick loop pushes a fresh "ui" message when set
+        self.update_paused()
+
+    def update_paused(self) -> None:
+        """Greeting and roaming stop while the robot isn't set up, waits for a mode,
+        is paused on purpose, has the staff menu open, or is shutting down."""
+        powering_off = self.power is not None and self.power.state != "on"
+        self.state.paused = (
+            not self.local.setup_done or self.awaiting_choice or self.menu_open
+            or self.local.mode == "pause" or powering_off
+        )
+
+    def set_mode(self, mode: str) -> None:
+        self.local.mode = mode
+        self.local.save()
+        self.awaiting_choice = False
+        self.update_paused()
+        self.ui_dirty = True
 
     # --- remote config overlay (manifest values win over config.toml) ---------------
 
@@ -79,6 +125,12 @@ class Hub:
             changed = {k: v for k, v in dataclasses.asdict(remote).items() if v is not None}
             log.info("remote config: %s", changed)
         self.remote = remote
+        # The dashboard's mode works like a remote control: a *change* there switches the
+        # robot once; after that the screen's own choice stands until the next change.
+        if remote.mode and remote.mode != self.local.remote_mode_seen:
+            log.info("mode from STC Link: %s", remote.mode)
+            self.local.remote_mode_seen = remote.mode
+            self.set_mode(remote.mode)
         p = self.config.presence
         t = self.state.timing  # read by RobotState.tick, so changes apply on the next tick
         t.dwell_seconds = _pick(remote.dwell_seconds, p.dwell_seconds)
@@ -86,6 +138,11 @@ class Hub:
         t.cooldown_seconds = _pick(remote.cooldown_seconds, p.cooldown_seconds)
         # Read per frame by the detector thread; a float assignment is atomic.
         self.presence_config.min_face_width_ratio = _pick(remote.min_face_width_ratio, p.min_face_width_ratio)
+
+    @property
+    def robot_mode(self) -> str:
+        """"stationary" | "roam" | "pause", as chosen on the screen (or by the dashboard)."""
+        return self.local.mode
 
     @property
     def image_seconds(self) -> float:
@@ -109,7 +166,12 @@ class Hub:
         now = time.monotonic()
         snap = self.state.snapshot(now)
         snap["faces"] = self.last_detection.faces if self.last_detection else 0
+        # For calibrating engage_face_width_ratio: stand where a visitor would and read this.
+        snap["largestFace"] = self.last_detection.largest_ratio if self.last_detection else 0.0
         snap["presenceError"] = self.presence_error
+        snap["robotMode"] = self.robot_mode
+        snap["roam"] = self.roam
+        snap["power"] = self.power.snapshot() if self.power else None
         return snap
 
     async def broadcast(self, message: dict) -> None:
@@ -132,11 +194,21 @@ class Hub:
 
     async def on_detection(self, detection: Detection) -> None:
         self.last_detection = detection
-        # Smooth single-frame flicker: present when 2 of the last 3 frames saw a face.
-        self._recent.append(detection.present)
+        now = time.monotonic()
+        # The talk-zone size follows remote config (min_face_width_ratio) too.
+        self.engagement.settings.talk_width = self.presence_config.min_face_width_ratio
+        verdict = self.engagement.update(
+            detection.boxes, detection.frame_width, now,
+            in_conversation=self.state.mode is Mode.CONVERSATION,
+        )
+        # Smooth single-frame flicker: present when 2 of the last 3 frames saw someone.
+        self._recent.append(verdict.present)
         present = sum(self._recent) >= 2
-        changed = present != self.state.person_present
-        await self._apply(self.state.on_presence(present, time.monotonic()), force_state=changed)
+        before = (self.state.person_present, self.state.engaged, self.state.crowd)
+        commands = self.state.on_presence(present, now, engaged=verdict.engaged,
+                                          track_id=verdict.track_id, crowd=verdict.crowd)
+        changed = (self.state.person_present, self.state.engaged, self.state.crowd) != before
+        await self._apply(commands, force_state=changed)
 
     async def on_client_message(self, message: dict) -> None:
         now = time.monotonic()
@@ -157,8 +229,11 @@ class Hub:
         await self._apply(commands, force_state=self.state.mode is not before)
 
 
-def create_app(config: Config) -> FastAPI:
-    hub = Hub(config)
+def create_app(config: Config, local: LocalState | None = None) -> FastAPI:
+    hub = Hub(config, local)
+    # A token from on-screen pairing (robot-local.json) when config.toml has none.
+    if not config.stc_link.robot_token and hub.local.robot_token:
+        config.stc_link.robot_token = hub.local.robot_token
     http = httpx.AsyncClient(base_url=config.stc_link.base_url, timeout=60)
     worker: PresenceWorker | None = None
     started_at = time.monotonic()
@@ -183,9 +258,23 @@ def create_app(config: Config) -> FastAPI:
     realtime = RealtimeListener(robot_api, sync_now.set) if robot_api else None
 
     async def tick_loop() -> None:
+        last_ui: dict | None = None
+        last_shown: tuple | None = None
         while True:
             await asyncio.sleep(0.5)
+            hub.update_paused()
             await hub.tick()
+            # The screen shows "walking" / "paused" hints: push state when those flip.
+            shown = (hub.roam.get("active"), hub.state.paused, hub.robot_mode)
+            if shown != last_shown:
+                last_shown = shown
+                await hub.broadcast({"type": "state", "state": hub.snapshot()})
+            # Push the screen's setup/menu snapshot whenever it changes (or was marked).
+            ui = staff_api.ui_snapshot(staff_ctx)
+            if hub.ui_dirty or ui != last_ui:
+                hub.ui_dirty = False
+                last_ui = ui
+                await hub.broadcast({"type": "ui", "ui": ui})
             if worker and worker.error and hub.presence_error != worker.error:
                 hub.presence_error = worker.error
                 await hub.broadcast({"type": "state", "state": hub.snapshot()})
@@ -239,14 +328,105 @@ def create_app(config: Config) -> FastAPI:
                 last_sent_at, last_visible = now, visible(snapshot)
             await asyncio.sleep(0.5)
 
-    # ESP32 base controller (motors + distance sensors), if this robot has one.
-    base = BaseLink(config.base.port, config.base.baud) if config.base.port.strip().lower() != "none" else None
+    # ESP32 base controller (motors + distance sensors) and LiDAR, or the simulator for both.
+    sim_world: SimWorld | None = None
+    runner: SimRunner | None = None
+    lidar: LidarLink | SimLidar | None = None
+    base: BaseLink | None = None
+    if config.lidar.model == "sim":
+        sim_world = SimWorld.default(body_radius=config.roam.body_radius)
+        runner = SimRunner(sim_world)
+        base, lidar = SimBase(runner), SimLidar(runner)
+    else:
+        if config.base.port.strip().lower() != "none":
+            base = BaseLink(config.base.port, config.base.baud)
+        if config.lidar.model != "none":
+            c = config.lidar
+            lidar = LidarLink(LidarConfigView(c.model, c.port, c.baud, c.angle_offset_deg, c.clockwise,
+                                              c.min_range_m, c.max_range_m))
+    r = config.roam
+    navigator = Navigator(RoamSettings(max_speed=r.max_speed, robot_width=r.robot_width,
+                                       body_radius=r.body_radius, stop_distance=r.stop_distance,
+                                       slow_distance=r.slow_distance))
+
+    power = PowerManager(base, hub.broadcast, real_system=sim_world is None)
+    hub.power = power
+    staff_ctx = staff_api.StaffContext(
+        hub=hub, config=config, base=base, lidar=lidar, power=power, sync=sync,
+        gate=PinGate(hub.local),
+        pairing=staff_api.make_pairing(config, hub, lambda: setattr(hub, "ui_dirty", True)),
+        has_camera=config.presence.camera.strip().lower() != "none",
+    )
+
+    def roam_block_reason() -> str | None:
+        """Why the robot must not roam right now (None = free to move)."""
+        if power.state != "on":
+            return "power"
+        if hub.state.paused:
+            return "menu" if hub.menu_open else "pause" if hub.robot_mode == "pause" else "waiting"
+        if hub.robot_mode != "roam":
+            return "stationary"
+        if hub.state.mode is not Mode.SIGNAGE:
+            return hub.state.mode.value  # conversation / cooldown: stand still
+        if hub.last_detection and hub.last_detection.present:
+            return "visitor"  # stop at the first sighting; the dwell timer runs while standing
+        if lidar is None:
+            return "no_lidar"
+        if base is None or not base.state.snapshot()["connected"]:
+            return "no_base"
+        if base.state.telemetry.get("estop"):
+            return "estop"
+        if 0 in (base.state.tof_ok or []):
+            return "cliff_sensor"  # a cliff sensor didn't answer at boot: never roam blind
+        return None
+
+    async def roam_loop() -> None:
+        assert base is not None
+        moving = False
+        resume_at = 0.0
+        while True:
+            await asyncio.sleep(0.1)
+            now = time.monotonic()
+            reason = roam_block_reason()
+            if reason in ("visitor", "conversation", "cooldown"):
+                resume_at = now + config.roam.resume_seconds
+            elif reason is None and now < resume_at:
+                reason = "resuming"
+            if reason:
+                if moving:
+                    base.halt()
+                    navigator.reset()
+                    moving = False
+                hub.roam = {"active": False, "reason": reason}
+                continue
+            scan = lidar.latest() if lidar else None
+            snap = base.state.snapshot()
+            near, rear = snap.get("nearestMm"), snap.get("rearMm")
+            # ESP32 sensors measure from the body; the navigator works from the LiDAR centre.
+            near_m = None
+            if isinstance(near, (int, float)) and near >= 0:
+                near_m = near / 1000 + config.roam.body_radius
+            rear_m = rear / 1000 if isinstance(rear, (int, float)) and rear >= 0 else None
+            cliff = tuple(bool(c) for c in (snap.get("cliff") or []))
+            decision = navigator.step(scan, now, near_m, cliff=cliff, rear_m=rear_m)
+            base.set_velocity(decision.v, decision.w, hold_seconds=0.3)
+            moving = True
+            hub.roam = {"active": True, "reason": None, **decision.snapshot()}
 
     async def base_loop() -> None:
         assert base is not None
         while True:
             base.tick()  # resends the drive command while moving (firmware watchdog: 300 ms)
             await asyncio.sleep(0.1)
+
+    async def handle_base_event(msg: dict) -> None:
+        if msg.get("t") == "button" and msg.get("action") == "press":
+            await hub.broadcast({"type": "button", "action": "press"})
+        elif msg.get("t") == "power" and msg.get("state") == "shutting_down":
+            # Long press on the power button: shut the Pi down properly; the ESP32 cuts
+            # the power once the Pi has halted. ("host" is our own request echoed back.)
+            if msg.get("reason") == "button":
+                await power.shutdown("button")
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -261,8 +441,17 @@ def create_app(config: Config) -> FastAPI:
             worker.start()
         tasks = [asyncio.create_task(tick_loop())]
         if base:
+            def on_base_event(msg: dict) -> None:  # reader thread -> event loop
+                asyncio.run_coroutine_threadsafe(handle_base_event(msg), loop)
+
+            base.on_event = on_base_event
             base.start()
             tasks.append(asyncio.create_task(base_loop()))
+            tasks.append(asyncio.create_task(roam_loop()))
+        if lidar:
+            lidar.start()
+        if sim_world:
+            log.warning("SIMULATOR: base and LiDAR are simulated (with server.debug = true, open /debug/lidar)")
         if sync:
             log.info("posters and remote config come from STC Link (robot token set)")
             tasks += [asyncio.create_task(sync_loop()), asyncio.create_task(heartbeat_loop())]
@@ -286,6 +475,8 @@ def create_app(config: Config) -> FastAPI:
                 worker.stop()
             if base:
                 await asyncio.to_thread(base.stop)
+            if lidar:
+                await asyncio.to_thread(lidar.stop)
             await http.aclose()
             for client in (robot_api, downloads):
                 if client:
@@ -293,6 +484,7 @@ def create_app(config: Config) -> FastAPI:
 
     app = FastAPI(title="STC Robot", lifespan=lifespan)
     app.state.hub = hub
+    staff_api.register(app, staff_ctx, lambda: setattr(hub, "ui_dirty", True))
 
     @app.get("/api/robot/config")
     async def robot_config() -> dict:
@@ -319,16 +511,9 @@ def create_app(config: Config) -> FastAPI:
             "mediaSource": "stc_link" if sync else "local",
             "mediaSyncError": hub.media_sync_error,
             "base": base.state.snapshot() if base else None,
+            "lidar": lidar.state.snapshot() if lidar else None,
+            "power": power.snapshot(),
         }
-
-    @app.post("/api/robot/estop")
-    async def robot_estop(request: Request) -> dict:
-        """Latch or release the motor E-stop on the ESP32 (local only: the server binds 127.0.0.1)."""
-        if not base:
-            raise HTTPException(404, "no base controller configured")
-        body = await request.json()
-        base.set_estop(bool(body.get("on", True)))
-        return {"base": base.state.snapshot()}
 
     @app.post("/api/debug/drive")
     async def debug_drive(request: Request) -> dict:
@@ -344,15 +529,59 @@ def create_app(config: Config) -> FastAPI:
             base.set_velocity(v, w, hold_seconds=0.5)
         return {"base": base.state.snapshot()}
 
+    @app.get("/api/debug/lidar")
+    async def debug_lidar() -> dict:
+        """Latest scan (robot frame, metres), the roaming decision and, in the simulator, the world."""
+        if not config.server.debug:
+            raise HTTPException(404)
+        scan = lidar.latest() if lidar else None
+        points = [[round(x, 3), round(y, 3)] for x, y in scan.points()] if scan else []
+        world = None
+        if sim_world and runner:
+            with runner.lock:
+                world = sim_world.snapshot()
+        return {
+            "lidar": lidar.state.snapshot() if lidar else None,
+            "base": base.state.snapshot() if base else None,
+            "points": points,
+            "roam": hub.roam,
+            "robotMode": hub.robot_mode,
+            "mode": hub.state.mode.value,
+            "personPresent": hub.state.person_present,
+            "settings": {"robotWidth": config.roam.robot_width, "bodyRadius": config.roam.body_radius,
+                         "stopDistance": config.roam.stop_distance, "slowDistance": config.roam.slow_distance},
+            "sim": world,
+        }
+
+    @app.get("/debug/lidar", include_in_schema=False)
+    async def debug_lidar_page() -> Response:
+        if not config.server.debug:
+            raise HTTPException(404)
+        return HTMLResponse((Path(__file__).parent / "static" / "lidar.html").read_text(encoding="utf-8"))
+
+    @app.post("/api/debug/roam")
+    async def debug_roam(request: Request) -> dict:
+        """Switch stationary/roam locally for testing: {"mode": "roam" | "stationary"}."""
+        if not config.server.debug:
+            raise HTTPException(404)
+        mode = (await request.json()).get("mode")
+        if mode not in ("stationary", "roam"):
+            raise HTTPException(400, "mode must be stationary or roam")
+        hub.set_mode(mode)
+        return {"robotMode": hub.robot_mode}
+
     @app.post("/api/debug/presence")
     async def debug_presence(request: Request) -> dict:
         if not config.server.debug:
             raise HTTPException(404)
         body = await request.json()
         present = bool(body.get("present"))
-        # Fill the smoothing window so the change takes effect immediately.
+        # A visitor right in front, facing the camera. Fill the smoothing window so the
+        # change takes effect immediately.
+        face = Face(220, 140, 200, 220, eye_r=(280, 220), eye_l=(360, 220), nose=(320, 260))
         for _ in range(3):
-            await hub.on_detection(Detection(present, int(present), 0.2 if present else 0.0))
+            boxes = [face] if present else []
+            await hub.on_detection(Detection(present, len(boxes), 0.31 if present else 0.0, boxes, 640))
         return {"state": hub.snapshot()}
 
     @app.api_route("/api/agent/{name}", methods=["GET", "POST"])
@@ -392,6 +621,8 @@ def create_app(config: Config) -> FastAPI:
         hub.clients.add(ws)
         await ws.send_text(json.dumps({"type": "playlist", "items": hub.playlist}, ensure_ascii=False))
         await ws.send_text(json.dumps({"type": "state", "state": hub.snapshot()}))
+        # A screen that (re)connects needs the setup/menu state right away, not at the next change.
+        await ws.send_text(json.dumps({"type": "ui", "ui": staff_api.ui_snapshot(staff_ctx)}, ensure_ascii=False))
         try:
             while True:
                 try:

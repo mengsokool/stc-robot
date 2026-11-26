@@ -31,5 +31,8 @@ stc-robot = "stc_robot.__main__:main"
 [tool.setuptools.packages.find]
 include = ["stc_robot*"]
 
+[tool.setuptools.package-data]
+stc_robot = ["static/*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

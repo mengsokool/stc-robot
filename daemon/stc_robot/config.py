@@ -46,8 +46,19 @@ class PresenceConfig:
     frame_height: int = 480
     model_path: Path = Path("models/face_detection_yunet_2023mar.onnx")
     score_threshold: float = 0.75
-    # Ignore faces smaller than this fraction of the frame width (people far away / walking past).
-    min_face_width_ratio: float = 0.07
+    # During a conversation: the visitor still counts as "here" down to this face size
+    # (fraction of the frame width). Smaller faces (people further back) never keep a
+    # conversation going on their own.
+    min_face_width_ratio: float = 0.08
+    # To be greeted, ONE person must be close (this face size, ~1.5 m), in the middle of the
+    # picture, facing the robot and standing still, for dwell_seconds. See engagement.py.
+    engage_face_width_ratio: float = 0.12
+    center_zone: float = 0.6       # middle fraction of the frame that counts as "in front"
+    max_head_turn: float = 0.35    # 0 = looking straight at the camera
+    crowd_faces: int = 6           # this many faces at once: don't greet on its own (taps still work)
+    # Token budget for the live agent.
+    max_session_seconds: float = 300.0
+    max_greetings_per_hour: int = 30
     dwell_seconds: float = 1.5
     absent_seconds: float = 8.0
     cooldown_seconds: float = 20.0
@@ -76,6 +87,35 @@ class BaseConfig:
 
 
 @dataclass
+class LidarConfig:
+    # "x4" (128000 baud, start command) | "x2" (115200, streams by itself) |
+    # "sim" (built-in simulator, needs base.port = "sim") | "none"
+    model: str = "none"
+    # "auto" = first CP210x USB-UART (the YDLIDAR adapter board), or "/dev/ttyUSB0" / "COM7"
+    port: str = "auto"
+    baud: int = 0  # 0 = the model's default
+    # Rotate the scan so 0 deg points to the robot's front (check it in the debug view).
+    angle_offset_deg: float = 0.0
+    clockwise: bool = True
+    min_range_m: float = 0.12  # raise this if the robot's own body shows up in the scan
+    max_range_m: float = 8.0
+
+
+@dataclass
+class RoamConfig:
+    # "stationary" = stay put | "roam" = wander the area while showing posters.
+    # The robot's settings in STC Link's dashboard can override this.
+    mode: str = "stationary"
+    max_speed: float = 0.25        # m/s
+    robot_width: float = 0.45      # m, widest part of the body
+    body_radius: float = 0.28      # m, LiDAR centre to the furthest corner of the body
+    stop_distance: float = 0.50    # m from the LiDAR centre: never drive closer than this
+    slow_distance: float = 1.20    # m: full speed only when this much space is ahead
+    # After a visitor leaves or a conversation ends, wait this long before moving again.
+    resume_seconds: float = 4.0
+
+
+@dataclass
 class Config:
     stc_link: StcLinkConfig = field(default_factory=StcLinkConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
@@ -83,6 +123,8 @@ class Config:
     presence: PresenceConfig = field(default_factory=PresenceConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
     base: BaseConfig = field(default_factory=BaseConfig)
+    lidar: LidarConfig = field(default_factory=LidarConfig)
+    roam: RoamConfig = field(default_factory=RoamConfig)
     ui_dir: Path = Path("../ui/dist")
     base_dir: Path = Path(".")
 
@@ -118,7 +160,7 @@ def load_config(path: Path | None) -> Config:
 
     if path and path.exists():
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-        for name in ("stc_link", "server", "media", "presence", "agent", "base"):
+        for name in ("stc_link", "server", "media", "presence", "agent", "base", "lidar", "roam"):
             if name in data:
                 _apply(getattr(config, name), data.pop(name), base_dir)
         if "ui_dir" in data:
@@ -128,6 +170,17 @@ def load_config(path: Path | None) -> Config:
 
     if config.agent.barge_in not in ("strict", "normal", "off"):
         raise ValueError(f"agent.barge_in must be strict, normal or off (got {config.agent.barge_in!r})")
+
+    config.lidar.model = config.lidar.model.strip().lower()
+    if config.lidar.model not in ("x4", "x2", "sim", "none"):
+        raise ValueError(f"lidar.model must be x4, x2, sim or none (got {config.lidar.model!r})")
+    if (config.lidar.model == "sim") != (config.base.port.strip().lower() == "sim"):
+        raise ValueError('the simulator needs both lidar.model = "sim" and base.port = "sim"')
+    if config.roam.mode not in ("stationary", "roam"):
+        raise ValueError(f"roam.mode must be stationary or roam (got {config.roam.mode!r})")
+    if config.roam.stop_distance >= config.roam.slow_distance:
+        raise ValueError("roam.stop_distance must be smaller than roam.slow_distance")
+    config.roam.max_speed = max(0.0, min(0.35, config.roam.max_speed))  # the firmware's cap
 
     # Secrets can come from the environment instead of the file.
     config.stc_link.kiosk_token = os.environ.get("STC_KIOSK_TOKEN", config.stc_link.kiosk_token).strip()

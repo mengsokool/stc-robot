@@ -82,6 +82,34 @@ UNIT
 sudo systemctl daemon-reload
 sudo systemctl enable --now stc-robot.service
 
+echo "== Power button / shutdown"
+# The screen's settings menu and the power button shut the Pi down through the daemon.
+# Allow exactly these two commands without a password, nothing else.
+SUDOERS_POWER=/etc/sudoers.d/stc-robot-power
+echo "${USER_NAME} ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot" \
+  | sudo tee "${SUDOERS_POWER}" >/dev/null
+sudo chmod 440 "${SUDOERS_POWER}"
+sudo visudo -cf "${SUDOERS_POWER}" >/dev/null
+# GPIO26 (header pin 37) goes HIGH once the Pi has fully halted; the ESP32 watches it and
+# only then opens the self-holding main relay (firmware: PIN_PI_HALTED).
+BOOT_CONFIG=/boot/firmware/config.txt
+if [ -f "${BOOT_CONFIG}" ] && ! grep -q '^dtoverlay=gpio-poweroff' "${BOOT_CONFIG}"; then
+  printf '\n# STC robot: tell the ESP32 when it is safe to cut the power (GPIO26 high = halted)\ndtoverlay=gpio-poweroff,gpiopin=26\n' \
+    | sudo tee -a "${BOOT_CONFIG}" >/dev/null
+  echo "gpio-poweroff enabled on GPIO26 (takes effect after a reboot)"
+fi
+
+echo "== Wi-Fi from the touch screen"
+# Lets the daemon (running as this user, outside a desktop session) manage Wi-Fi through
+# NetworkManager. Scoped to NetworkManager actions and this one user.
+sudo tee /etc/polkit-1/rules.d/50-stc-robot-network.rules >/dev/null <<RULES
+polkit.addRule(function(action, subject) {
+  if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 && subject.user === "${USER_NAME}") {
+    return polkit.Result.YES;
+  }
+});
+RULES
+
 echo "== Kiosk autostart"
 chmod +x "${ROOT}/deploy/kiosk.sh"
 # labwc is the default compositor on current Bookworm images; wayfire on older ones.

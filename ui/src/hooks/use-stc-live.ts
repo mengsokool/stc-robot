@@ -32,6 +32,8 @@ export interface UseStcLiveOptions {
   bargeIn?: BargeInMode;
   /** Mic RMS (0..1) needed to interrupt in "strict" mode; raise it if nearby voices still cut in. */
   bargeInMinRms?: number;
+  /** 0..1 playback volume for the agent's voice. */
+  volume?: number;
 }
 
 /** Gemini Live `realtimeInputConfig` for each barge-in mode (values verified against the Live API). */
@@ -94,7 +96,14 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
     autoPresence = false,
     bargeIn = "off",
     bargeInMinRms,
+    volume = 1,
   } = options;
+  // What the agent is saying right now, for on-screen captions. Cleared a moment after
+  // each reply ends so the screen goes back to just the face.
+  const [caption, setCaption] = useState("");
+  const captionClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const captionNewTurnRef = useRef(true);
+  const volumeRef = useRef(volume);
   const [lastError, setLastError] = useState<string | null>(null);
 
   const [isConnected, setIsConnected] = useState(false);
@@ -119,6 +128,10 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
   const clientRef = useRef<GeminiLiveClient | null>(null);
   const recorderRef = useRef<AudioRecorder | null>(null);
   const playerRef = useRef<AudioStreamPlayer | null>(null);
+  useEffect(() => {
+    volumeRef.current = volume;
+    playerRef.current?.setVolume(volume);
+  }, [volume]);
   const presenceDetectorRef = useRef<PresenceDetector | null>(null);
   const notificationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idleSleepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -412,6 +425,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           syncMicGate();
         }
       );
+      player.setVolume(volumeRef.current);
       playerRef.current = player;
 
       // 5. Construct WebSocket URL
@@ -500,6 +514,12 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           }
           player.playChunk(base64Audio);
         },
+        onOutputTranscript: (text) => {
+          if (captionClearRef.current) clearTimeout(captionClearRef.current);
+          const fresh = captionNewTurnRef.current;
+          captionNewTurnRef.current = false;
+          setCaption((prev) => (fresh ? text : prev + text).replace(/\s+/g, " ").trimStart());
+        },
         onTextData: (text) => {
           setCurrentAgentThought((prev) => {
             const next = prev ? `${prev} ${text}` : text;
@@ -583,6 +603,8 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           }
         },
         onInterrupted: () => {
+          captionNewTurnRef.current = true;
+          setCaption("");
           player.interrupt();
           agentTurnActiveRef.current = false;
           dropAgentAudioRef.current = false;
@@ -591,6 +613,9 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           addEvent("speech", "ผู้ใช้พูดแทรก (Barge-in detected)");
         },
         onTurnComplete: () => {
+          captionNewTurnRef.current = true;
+          if (captionClearRef.current) clearTimeout(captionClearRef.current);
+          captionClearRef.current = setTimeout(() => setCaption(""), 4000);
           agentTurnActiveRef.current = false;
           dropAgentAudioRef.current = false;
           syncMicGate();
@@ -736,6 +761,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
     audioVolumes,
     currentTheme,
     toolNotification,
+    caption,
     currentAgentThought,
     transcripts,
     events,

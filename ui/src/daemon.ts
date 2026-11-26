@@ -6,9 +6,46 @@ export interface RobotState {
   mode: RobotMode;
   personPresent: boolean;
   sessionActive: boolean;
+  paused?: boolean;
   modeSeconds: number;
   faces: number;
   presenceError: string | null;
+  robotMode?: WorkMode;
+  roam?: { active: boolean; reason: string | null; status?: string };
+  power?: PowerState | null;
+}
+
+export type WorkMode = "stationary" | "roam" | "pause";
+
+export interface PowerState {
+  state: "on" | "shutting_down" | "rebooting";
+  reason: string | null;
+  error: string | null;
+}
+
+/** First-time setup, mode choice and staff menu state (daemon staff.py ui_snapshot). */
+export interface UiState {
+  setupDone: boolean;
+  hasPin: boolean;
+  paired: boolean;
+  mode: WorkMode;
+  awaitingChoice: boolean;
+  menuOpen: boolean;
+  volume: number;
+  roamReady: boolean;
+  roamReason: string | null;
+  pinLockedSeconds: number;
+  pairing: { state: "idle" | "waiting" | "paired" | "error"; code: string | null; expiresIn: number;
+             robotName: string | null; error: string | null } | null;
+  wifiAvailable: boolean;
+  version: string;
+}
+
+export interface HealthCheck {
+  id: string;
+  label: string;
+  status: "ok" | "warn" | "fail" | "off";
+  detail: string;
 }
 
 export interface PlaylistItem {
@@ -24,7 +61,10 @@ export type DaemonCommand = "start_conversation" | "end_conversation";
 type ServerMessage =
   | { type: "state"; state: RobotState }
   | { type: "playlist"; items: PlaylistItem[] }
-  | { type: "command"; command: DaemonCommand };
+  | { type: "command"; command: DaemonCommand }
+  | { type: "ui"; ui: UiState }
+  | ({ type: "power" } & PowerState)
+  | { type: "button"; action: string };
 
 export type ClientMessage = { type: "session_started" | "session_ended" | "manual_start" };
 
@@ -33,6 +73,8 @@ export function useDaemon(onCommand: (command: DaemonCommand) => void) {
   const [connected, setConnected] = useState(false);
   const [state, setState] = useState<RobotState | null>(null);
   const [playlist, setPlaylist] = useState<PlaylistItem[]>([]);
+  const [ui, setUi] = useState<UiState | null>(null);
+  const [power, setPower] = useState<PowerState | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const onCommandRef = useRef(onCommand);
   onCommandRef.current = onCommand;
@@ -56,6 +98,8 @@ export function useDaemon(onCommand: (command: DaemonCommand) => void) {
         if (msg.type === "state") setState(msg.state);
         else if (msg.type === "playlist") setPlaylist(msg.items);
         else if (msg.type === "command") onCommandRef.current(msg.command);
+        else if (msg.type === "ui") setUi(msg.ui);
+        else if (msg.type === "power") setPower({ state: msg.state, reason: msg.reason, error: msg.error });
       };
       ws.onclose = () => {
         setConnected(false);
@@ -77,7 +121,7 @@ export function useDaemon(onCommand: (command: DaemonCommand) => void) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
   }, []);
 
-  return { connected, state, playlist, send };
+  return { connected, state, playlist, ui, power: power ?? state?.power ?? null, send };
 }
 
 export interface AgentSettings {
@@ -124,4 +168,42 @@ export async function loadAgentSettings(): Promise<AgentSettings> {
     // Offline: keep the robot defaults.
   }
   return settings;
+}
+
+// ---------------------------------------------------------------- staff API
+
+let session: string | null = null;
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+/** Calls the daemon's local API. Error messages come back in plain Thai, ready to show. */
+export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  const res = await fetch(path, {
+    method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+    headers: {
+      ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(session ? { "X-Robot-Session": session } : {}),
+    },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = typeof data?.detail === "string" ? data.detail : "ทำรายการไม่สำเร็จ ลองใหม่อีกครั้ง";
+    throw new ApiError(detail, res.status);
+  }
+  return data as T;
+}
+
+export async function unlock(pin: string) {
+  const { session: s } = await api<{ session: string }>("/api/robot/unlock", { body: { pin } });
+  session = s;
+}
+
+export async function lock() {
+  await api("/api/robot/lock", { body: {} }).catch(() => {});
+  session = null;
 }

@@ -4,9 +4,19 @@ import { useStcLive } from "./hooks/use-stc-live";
 import { type FaceMode, RobotFace } from "./RobotFace";
 import { Dock, IdleHero, StatusPill } from "./screens";
 import { Slideshow } from "./Slideshow";
+import { GearButton, ModeChooser, PowerScreen, SetupWizard, Splash, StaffMenu } from "./staff/flows";
 
+/**
+ * Screen flow:
+ *   daemon not up yet        -> Splash
+ *   first time               -> SetupWizard (Wi-Fi, STC Link pairing, PIN, health check)
+ *   every boot               -> ModeChooser (auto-picks the last mode after 10 s)
+ *   shutting down/rebooting  -> PowerScreen
+ *   otherwise                -> posters / conversation, plus the hidden staff gear
+ */
 export function App() {
   const [settings, setSettings] = useState<AgentSettings | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   // Settings can change from STC Link's dashboard (via the daemon's manifest sync), so
   // re-read them every minute; the next conversation picks up the new values.
@@ -17,22 +27,10 @@ export function App() {
     return () => clearInterval(timer);
   }, []);
 
-  const live = useStcLive({
-    agentType: "pr",
-    visitorType: settings?.visitorType,
-    voiceName: settings?.voiceName,
-    model: settings?.model,
-    disabledTools: settings?.disabledTools,
-    bargeIn: settings?.bargeIn,
-    bargeInMinRms: settings?.bargeInMinRms,
-    autoPresence: false, // the daemon's camera decides when to start
-  });
-
-  const liveRef = useRef(live);
-  liveRef.current = live;
-
+  const liveRef = useRef<ReturnType<typeof useStcLive> | null>(null);
   const onCommand = useCallback((command: DaemonCommand) => {
     const l = liveRef.current;
+    if (!l) return;
     if (command === "start_conversation") {
       if (!l.isConnected && !l.isConnecting) {
         l.clearError();
@@ -42,8 +40,21 @@ export function App() {
       l.disconnect();
     }
   }, []);
-
   const daemon = useDaemon(onCommand);
+  const ui = daemon.ui;
+
+  const live = useStcLive({
+    agentType: "pr",
+    visitorType: settings?.visitorType,
+    voiceName: settings?.voiceName,
+    model: settings?.model,
+    disabledTools: settings?.disabledTools,
+    bargeIn: settings?.bargeIn,
+    bargeInMinRms: settings?.bargeInMinRms,
+    volume: ui?.volume ?? 1,
+    autoPresence: false, // the daemon's camera decides when to start
+  });
+  liveRef.current = live;
 
   // Report live session lifecycle back to the daemon's state machine.
   const wasActive = useRef(false);
@@ -54,10 +65,17 @@ export function App() {
     wasActive.current = active;
   }, [live.isConnected, live.isConnecting, daemon.send]);
 
+  // Shutting down: end any conversation before the power goes.
+  const power = daemon.power;
+  const poweringOff = !!power && power.state !== "on";
+  useEffect(() => {
+    if (poweringOff) liveRef.current?.disconnect();
+  }, [poweringOff]);
+
   // Errors are for whoever is standing there now; clear them after a while.
   useEffect(() => {
     if (!live.lastError) return;
-    const timer = setTimeout(() => liveRef.current.clearError(), 10_000);
+    const timer = setTimeout(() => liveRef.current?.clearError(), 10_000);
     return () => clearTimeout(timer);
   }, [live.lastError]);
 
@@ -73,6 +91,13 @@ export function App() {
     return () => clearTimeout(timer);
   }, [live.orbState]);
 
+  // ---- screens before normal operation ----------------------------------------------
+  if (poweringOff && power) return <PowerScreen power={power} daemonConnected={daemon.connected} />;
+  if (!daemon.connected || !ui) return <Splash />;
+  if (!ui.setupDone) return <SetupWizard ui={ui} />;
+  if (ui.awaitingChoice) return <ModeChooser ui={ui} />;
+
+  // ---- normal operation -------------------------------------------------------------
   const inConversation = live.isConnected || live.isConnecting;
   const faceMode: FaceMode = live.isConnecting
     ? "preparing"
@@ -82,16 +107,18 @@ export function App() {
         ? "thinking"
         : "listening";
 
+  const paused = ui.mode === "pause";
   const onScreenTap = () => {
-    if (!inConversation) daemon.send({ type: "manual_start" });
+    if (!inConversation && !paused) daemon.send({ type: "manual_start" });
   };
 
   const robotMode = daemon.state?.mode;
-  const noticed = !inConversation && robotMode === "signage" && !!daemon.state?.personPresent;
+  const noticed = !paused && !inConversation && robotMode === "signage" && !!daemon.state?.personPresent;
   const cooldown = !inConversation && robotMode === "cooldown";
   const dwellSeconds = settings?.dwellSeconds ?? 1.5;
   const hasPosters = daemon.playlist.length > 0;
   const speakLevel = live.audioVolumes.output;
+  const roaming = !!daemon.state?.roam?.active;
 
   return (
     <main
@@ -102,11 +129,17 @@ export function App() {
       {hasPosters ? (
         <Slideshow items={daemon.playlist} />
       ) : (
-        !inConversation && <IdleHero noticed={noticed} dwellSeconds={dwellSeconds} />
+        !inConversation && <IdleHero noticed={noticed} dwellSeconds={dwellSeconds} paused={paused} />
       )}
 
-      {hasPosters && !inConversation && (
+      {hasPosters && !inConversation && !paused && (
         <Dock noticed={noticed} cooldown={cooldown} dwellSeconds={dwellSeconds} />
+      )}
+
+      {!inConversation && (roaming || (paused && hasPosters)) && (
+        <div className="hint-pill" aria-live="polite">
+          {paused ? "พักงานชั่วคราว" : "กำลังเดิน · แตะหน้าจอเพื่อให้หยุด"}
+        </div>
       )}
 
       {inConversation && (
@@ -127,18 +160,15 @@ export function App() {
             {settings?.agentName ?? "เจ้าหน้าที่ประชาสัมพันธ์"}
           </header>
 
-          {live.toolNotification && (
-            <div className="talk__tool" key={live.toolNotification.title}>
-              <span className="talk__tool-spark" aria-hidden />
-              <div>
-                <strong>{live.toolNotification.title}</strong>
-                <span>{live.toolNotification.message}</span>
-              </div>
-            </div>
+          {/* One quiet line while a tool runs: its name only, never raw tool output. */}
+          {live.toolNotification && shownOrbState === "thinking" && (
+            <p className="talk__tool" key={live.toolNotification.title}>{live.toolNotification.title}…</p>
           )}
 
           <RobotFace mode={faceMode} speakLevel={speakLevel} listenLevel={live.audioVolumes.input} />
           <StatusPill mode={faceMode} inputLevel={live.audioVolumes.input} />
+
+          <Caption text={live.caption} />
 
           <button
             className="talk__end"
@@ -152,30 +182,37 @@ export function App() {
         </section>
       )}
 
-      {live.lastError && !inConversation && <div className="toast">{live.lastError}</div>}
+      {(live.lastError || power?.error) && !inConversation && (
+        <div className="toast">{live.lastError ?? power?.error}</div>
+      )}
 
       <StatusDot
         daemonConnected={daemon.connected}
-        // Unknown until settings load: don't flash a "no token" warning on startup.
-        hasToken={settings?.hasKioskToken ?? true}
+        paired={ui.paired}
         presenceError={daemon.state?.presenceError ?? null}
       />
+
+      {!inConversation && <GearButton onOpen={() => setMenuOpen(true)} />}
+      {menuOpen && <StaffMenu ui={ui} onClose={() => setMenuOpen(false)} />}
     </main>
   );
 }
 
+/** What the agent is saying, as one or two clean lines (the latest words win). */
+function Caption({ text }: { text: string }) {
+  if (!text) return <p className="caption" aria-hidden />;
+  const shown = text.length > 140 ? "…" + text.slice(-140).replace(/^\S*\s/, "") : text;
+  return <p className="caption" aria-live="polite">{shown}</p>;
+}
+
 /** Small corner indicator for whoever services the robot. */
-function StatusDot(props: {
-  daemonConnected: boolean;
-  hasToken: boolean;
-  presenceError: string | null;
-}) {
+function StatusDot(props: { daemonConnected: boolean; paired: boolean; presenceError: string | null }) {
   const problem = !props.daemonConnected
-    ? "ไม่ได้เชื่อมต่อ daemon"
-    : !props.hasToken
-      ? "ยังไม่ได้ตั้ง kiosk token"
+    ? "ระบบหุ่นยนต์ไม่ตอบสนอง"
+    : !props.paired
+      ? "ยังไม่ได้จับคู่กับ STC Link"
       : props.presenceError
-        ? `กล้อง: ${props.presenceError}`
+        ? "กล้องมีปัญหา"
         : null;
   // Only shown when something needs a technician; the dock already shows "seen you".
   if (!problem) return null;

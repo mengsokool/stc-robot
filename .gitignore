@@ -8,3 +8,5 @@ ui/dist/
 daemon/models/*.onnx
 media/
 dist-demo/
+robot-local.json
+robot-local.tmp
