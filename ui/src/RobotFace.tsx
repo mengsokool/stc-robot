@@ -1,10 +1,13 @@
 import { useEffect, useId, useRef } from "react";
 
 /** What the robot is doing; each has its own expression. */
-export type FaceMode = "preparing" | "listening" | "thinking" | "speaking";
+export type FaceMode = "idle" | "curious" | "preparing" | "listening" | "thinking" | "speaking";
 
 interface Props {
   mode: FaceMode;
+  /** Just the eyes, cropped tight (for the small face on the poster screen). */
+  eyesOnly?: boolean;
+  className?: string;
   /** Agent voice level 0..1 (drives the mouth while speaking). */
   speakLevel: number;
   /** Visitor voice level 0..1 (eyes brighten while listening). */
@@ -33,6 +36,20 @@ interface Pose {
 
 function targetPose(mode: FaceMode, t: number, speak: number, listen: number): Pose {
   switch (mode) {
+    case "idle": {
+      // Nobody around: relaxed, softly glowing, drifting gaze, small content smile.
+      const drift = Math.sin(t * 0.35);
+      return {
+        eyeOpen: 0.88, eyeScale: 0.98, gazeX: 22 * drift, gazeY: 4 * Math.sin(t * 0.5),
+        glow: 0.55 + 0.15 * Math.sin(t * 1.3), smile: 0.5, mouthWidth: 0.7, mouthX: 6 * drift, mouthOpen: 0,
+      };
+    }
+    case "curious":
+      // Someone stopped in front: eyes go big and bright, a little "oh!" smile.
+      return {
+        eyeOpen: 1.08, eyeScale: 1.12, gazeX: 0, gazeY: -4,
+        glow: 1, smile: 0.7, mouthWidth: 0.55, mouthX: 0, mouthOpen: 0.22,
+      };
     case "preparing": {
       // Waking up: sleepy half-closed eyes that slowly brighten and dim.
       const pulse = 0.5 + 0.5 * Math.sin(t * 2.4);
@@ -74,7 +91,7 @@ function lerp(a: number, b: number, k: number) {
  * Glowing capsule-eyed robot face. Animated with requestAnimationFrame writing SVG
  * attributes directly (no React re-render per frame), so it stays smooth on a Pi.
  */
-export function RobotFace({ mode, speakLevel, listenLevel }: Props) {
+export function RobotFace({ mode, speakLevel, listenLevel, eyesOnly = false, className }: Props) {
   const id = useId().replace(/:/g, "");
   const input = useRef({ mode, speakLevel, listenLevel });
   input.current = { mode, speakLevel, listenLevel };
@@ -116,8 +133,10 @@ export function RobotFace({ mode, speakLevel, listenLevel }: Props) {
       // Small idle eye movements so the face feels alive (not while thinking: it has its own).
       if (now > nextSaccade) {
         const still = cur.mode === "thinking" || cur.mode === "preparing";
-        microX = still ? 0 : (Math.random() - 0.5) * 14;
-        microY = still ? 0 : (Math.random() - 0.5) * 8;
+        // Idle looks around more widely, like someone waiting.
+        const range = cur.mode === "idle" ? 3 : 1;
+        microX = still ? 0 : (Math.random() - 0.5) * 14 * range;
+        microY = still ? 0 : (Math.random() - 0.5) * 8 * range;
         nextSaccade = now + 1200 + Math.random() * 2600;
       }
 
@@ -190,7 +209,12 @@ export function RobotFace({ mode, speakLevel, listenLevel }: Props) {
   );
 
   return (
-    <svg className="face" viewBox="0 0 800 480" role="img" aria-label={`robot ${mode}`}>
+    <svg
+      className={className ?? "face"}
+      viewBox={eyesOnly ? "150 70 500 270" : "0 0 800 480"}
+      role="img"
+      aria-label={`robot ${mode}`}
+    >
       <defs>
         {/* Warm core inside each eye */}
         <radialGradient id={`${id}-inner`} cx="50%" cy="55%" r="60%">
@@ -214,8 +238,6 @@ export function RobotFace({ mode, speakLevel, listenLevel }: Props) {
         </filter>
       </defs>
 
-      <rect width="800" height="480" fill="#000" />
-
       {/* Glow layer: a blurred copy behind the crisp face, faded by `glow` */}
       <g ref={glowRefs} filter={`url(#${id}-glow)`} className="face__glow">
         <use href={`#${id}-features`} />
@@ -224,7 +246,7 @@ export function RobotFace({ mode, speakLevel, listenLevel }: Props) {
         {eye(eyeL)}
         {eye(eyeR)}
         <path ref={mouth} fill="#ff8a2a" stroke="#ffb36b" strokeWidth={7}
-          strokeLinecap="round" strokeLinejoin="round" />
+          strokeLinecap="round" strokeLinejoin="round" visibility={eyesOnly ? "hidden" : undefined} />
       </g>
     </svg>
   );

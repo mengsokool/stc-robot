@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { type FaceMode, RobotFace } from "./RobotFace";
+import { StatusPill } from "./screens";
 
 const MODES: { mode: FaceMode; label: string }[] = [
+  { mode: "idle", label: "ว่าง" },
+  { mode: "curious", label: "เห็นคน" },
   { mode: "preparing", label: "เตรียมตัว" },
   { mode: "listening", label: "ฟัง" },
   { mode: "thinking", label: "คิด" },
@@ -41,12 +44,17 @@ export function FaceDemo() {
   }, []);
 
   return (
-    <main className="talk">
+    <main className="talk" style={{ "--level": mode === "speaking" ? Math.min(1, level * 2) : 0 } as React.CSSProperties}>
+      <div className="stage-bg" aria-hidden />
+      <div className="talk__glow" aria-hidden />
       <RobotFace
         mode={mode}
         speakLevel={mode === "speaking" ? level : 0}
         listenLevel={mode === "listening" ? level * 0.6 : 0}
       />
+      {mode !== "idle" && mode !== "curious" && (
+        <StatusPill mode={mode} inputLevel={mode === "listening" ? level * 0.6 : 0} />
+      )}
       <div className="demo-bar">
         {MODES.map((m) => (
           <button key={m.mode} data-active={m.mode === mode}

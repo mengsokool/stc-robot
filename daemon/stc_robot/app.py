@@ -289,6 +289,8 @@ def create_app(config: Config) -> FastAPI:
             "model": a.model,
             "bargeIn": hub.barge_in,
             "bargeInMinRms": hub.barge_in_min_rms,
+            # The poster screen counts down to the greeting with this.
+            "dwellSeconds": hub.state.timing.dwell_seconds,
             # Name kept for the UI; it only drives the "no token" warning.
             "hasKioskToken": bool(config.stc_link.robot_token or config.stc_link.kiosk_token),
         }

@@ -2,16 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { type AgentSettings, type DaemonCommand, loadAgentSettings, useDaemon } from "./daemon";
 import { useStcLive } from "./hooks/use-stc-live";
 import { type FaceMode, RobotFace } from "./RobotFace";
+import { Dock, IdleHero, StatusPill } from "./screens";
 import { Slideshow } from "./Slideshow";
-
-// The mic is closed while the agent speaks (barge_in = "off"), so tell visitors when to talk
-// and give them a way to stop a long answer.
-const STATUS_TEXT = {
-  connecting: "กำลังเตรียมพร้อม…",
-  idle: "พูดได้เลย",
-  thinking: "กำลังคิด…",
-  speaking: "แตะจอเพื่อหยุดพูด",
-} as const;
 
 export function App() {
   const [settings, setSettings] = useState<AgentSettings | null>(null);
@@ -82,7 +74,6 @@ export function App() {
   }, [live.orbState]);
 
   const inConversation = live.isConnected || live.isConnecting;
-  const status = live.isConnecting ? STATUS_TEXT.connecting : STATUS_TEXT[shownOrbState];
   const faceMode: FaceMode = live.isConnecting
     ? "preparing"
     : shownOrbState === "speaking"
@@ -95,30 +86,60 @@ export function App() {
     if (!inConversation) daemon.send({ type: "manual_start" });
   };
 
-  return (
-    <main className={`app ${inConversation ? "app--talking" : ""}`} onClick={onScreenTap}>
-      <Slideshow items={daemon.playlist} />
+  const robotMode = daemon.state?.mode;
+  const noticed = !inConversation && robotMode === "signage" && !!daemon.state?.personPresent;
+  const cooldown = !inConversation && robotMode === "cooldown";
+  const dwellSeconds = settings?.dwellSeconds ?? 1.5;
+  const hasPosters = daemon.playlist.length > 0;
+  const speakLevel = live.audioVolumes.output;
 
-      {inConversation ? (
+  return (
+    <main
+      className="app"
+      data-phase={inConversation ? "talk" : noticed ? "noticed" : "signage"}
+      onClick={onScreenTap}
+    >
+      {hasPosters ? (
+        <Slideshow items={daemon.playlist} />
+      ) : (
+        !inConversation && <IdleHero noticed={noticed} dwellSeconds={dwellSeconds} />
+      )}
+
+      {hasPosters && !inConversation && (
+        <Dock noticed={noticed} cooldown={cooldown} dwellSeconds={dwellSeconds} />
+      )}
+
+      {inConversation && (
         <section
           className="talk"
+          style={{ "--level": Math.min(1, speakLevel * 2) } as React.CSSProperties}
           onClick={(e) => {
             e.stopPropagation();
             // Tap anywhere to cut a long answer short.
             if (shownOrbState === "speaking") live.interrupt();
           }}
         >
-          <RobotFace
-            mode={faceMode}
-            speakLevel={live.audioVolumes.output}
-            listenLevel={live.audioVolumes.input}
-          />
-          <p className="talk__status" data-state={faceMode}>{status}</p>
+          <div className="stage-bg" aria-hidden />
+          <div className="talk__glow" aria-hidden />
+
+          <header className="talk__badge">
+            <span className="talk__live" aria-hidden />
+            {settings?.agentName ?? "เจ้าหน้าที่ประชาสัมพันธ์"}
+          </header>
+
           {live.toolNotification && (
-            <p className="talk__tool">
-              <strong>{live.toolNotification.title}</strong> {live.toolNotification.message}
-            </p>
+            <div className="talk__tool" key={live.toolNotification.title}>
+              <span className="talk__tool-spark" aria-hidden />
+              <div>
+                <strong>{live.toolNotification.title}</strong>
+                <span>{live.toolNotification.message}</span>
+              </div>
+            </div>
           )}
+
+          <RobotFace mode={faceMode} speakLevel={speakLevel} listenLevel={live.audioVolumes.input} />
+          <StatusPill mode={faceMode} inputLevel={live.audioVolumes.input} />
+
           <button
             className="talk__end"
             onClick={(e) => {
@@ -129,17 +150,15 @@ export function App() {
             จบการสนทนา
           </button>
         </section>
-      ) : (
-        <div className="hint">แตะหน้าจอ หรือยืนหน้ากล้อง เพื่อคุยกับเรา</div>
       )}
 
       {live.lastError && !inConversation && <div className="toast">{live.lastError}</div>}
 
       <StatusDot
         daemonConnected={daemon.connected}
-        hasToken={settings?.hasKioskToken ?? false}
+        // Unknown until settings load: don't flash a "no token" warning on startup.
+        hasToken={settings?.hasKioskToken ?? true}
         presenceError={daemon.state?.presenceError ?? null}
-        personPresent={daemon.state?.personPresent ?? false}
       />
     </main>
   );
@@ -150,7 +169,6 @@ function StatusDot(props: {
   daemonConnected: boolean;
   hasToken: boolean;
   presenceError: string | null;
-  personPresent: boolean;
 }) {
   const problem = !props.daemonConnected
     ? "ไม่ได้เชื่อมต่อ daemon"
@@ -159,10 +177,11 @@ function StatusDot(props: {
       : props.presenceError
         ? `กล้อง: ${props.presenceError}`
         : null;
+  // Only shown when something needs a technician; the dock already shows "seen you".
+  if (!problem) return null;
   return (
-    <div className={`status ${problem ? "status--bad" : props.personPresent ? "status--seen" : ""}`}
-      title={problem ?? (props.personPresent ? "เห็นผู้มาเยือน" : "พร้อม")}>
-      {problem && <span>{problem}</span>}
+    <div className="status status--bad" title={problem}>
+      <span>{problem}</span>
     </div>
   );
 }

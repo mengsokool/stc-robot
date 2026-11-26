@@ -88,6 +88,7 @@ export interface AgentSettings {
   disabledTools: string[];
   bargeIn: "strict" | "normal" | "off";
   bargeInMinRms: number;
+  dwellSeconds: number;
   hasKioskToken: boolean;
 }
 
@@ -102,6 +103,7 @@ export async function loadAgentSettings(): Promise<AgentSettings> {
     disabledTools: [],
     bargeIn: robot.bargeIn ?? "off",
     bargeInMinRms: robot.bargeInMinRms ?? 0.06,
+    dwellSeconds: robot.dwellSeconds ?? 1.5,
     hasKioskToken: robot.hasKioskToken,
   };
   if (!robot.hasKioskToken) return settings;
