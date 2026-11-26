@@ -1,10 +1,13 @@
 /*
  * STC Robot screen. One look everywhere: pure black, warm orange light (the same
  * glow and halftone dots as the robot's eyes), soft glass for anything overlaid on posters.
- * No web fonts: the robot may be offline (the Pi installs fonts-noto-core).
+ * Type: Chakra Petch (angular, sci-fi) for short headlines and states, Anuphan for
+ * everything you read. Both are bundled in main.tsx, so they work offline.
  */
 :root {
-  font-family: "Noto Sans Thai", "Noto Sans", "Leelawadee UI", "Tahoma", sans-serif;
+  --font-display: "Chakra Petch", "Anuphan", "Noto Sans Thai", sans-serif;
+  --font-body: "Anuphan", "Noto Sans Thai", "Noto Sans", "Leelawadee UI", "Tahoma", sans-serif;
+  font-family: var(--font-body);
   color: #faf7f2;
   background: #000;
 
@@ -114,7 +117,7 @@ body { cursor: none; user-select: none; -webkit-font-smoothing: antialiased; }
 @keyframes ring-fill { to { stroke-dashoffset: 0; } }
 
 .dock__text { display: flex; flex-direction: column; gap: 0.1rem; line-height: 1.25; }
-.dock__text strong { font-size: 1.35rem; font-weight: 700; letter-spacing: -0.005em; }
+.dock__text strong { font-family: var(--font-display); font-size: 1.45rem; font-weight: 700; letter-spacing: 0.01em; }
 .dock__text span { font-size: 1rem; color: var(--ink-2); }
 .dock[data-noticed="true"] .dock__text strong { color: var(--orange-soft); }
 
@@ -128,7 +131,7 @@ body { cursor: none; user-select: none; -webkit-font-smoothing: antialiased; }
   position: relative; display: flex; flex-direction: column; align-items: center; gap: 0.35rem;
   text-align: center; margin-top: -1rem;
 }
-.hero__caption strong { font-size: clamp(1.6rem, 4vmin, 2.6rem); font-weight: 700; letter-spacing: -0.01em; }
+.hero__caption strong { font-family: var(--font-display); font-size: clamp(1.8rem, 4.4vmin, 2.9rem); font-weight: 700; letter-spacing: 0.01em; }
 .hero__caption span { font-size: clamp(1rem, 2.2vmin, 1.35rem); color: var(--ink-2); }
 .hero[data-noticed="true"] .hero__caption strong { color: var(--orange-soft); }
 .hero__countdown {
@@ -169,7 +172,7 @@ body { cursor: none; user-select: none; -webkit-font-smoothing: antialiased; }
 .talk__badge {
   position: absolute; top: 1.4rem; left: 1.5rem;
   display: flex; align-items: center; gap: 0.6rem;
-  font-size: 1rem; font-weight: 600; color: var(--ink-2); letter-spacing: 0.01em;
+  font-family: var(--font-display); font-size: 1.05rem; font-weight: 600; color: var(--ink-2); letter-spacing: 0.03em;
 }
 .talk__live {
   width: 9px; height: 9px; border-radius: 50%; background: var(--orange);
@@ -186,7 +189,7 @@ body { cursor: none; user-select: none; -webkit-font-smoothing: antialiased; }
   animation: tool-in 500ms var(--ease-spring) both;
 }
 .talk__tool div { display: flex; flex-direction: column; line-height: 1.3; }
-.talk__tool strong { color: var(--orange-pale); font-size: 1rem; }
+.talk__tool strong { font-family: var(--font-display); font-weight: 600; color: var(--orange-pale); font-size: 1.05rem; letter-spacing: 0.01em; }
 .talk__tool span { color: var(--ink-2); font-size: 0.9rem; }
 .talk__tool-spark {
   width: 22px; height: 22px; flex: none; border-radius: 50%;
@@ -208,14 +211,14 @@ body { cursor: none; user-select: none; -webkit-font-smoothing: antialiased; }
   position: relative; display: flex; align-items: center; gap: 0.8rem;
   min-height: 3.2rem; padding: 0.55rem 1.5rem 0.55rem 1.1rem; border-radius: 999px;
   background: rgb(255 255 255 / 0.04); border: 1px solid rgb(255 255 255 / 0.08);
-  color: var(--ink-2); font-size: 1.3rem; font-weight: 600;
+  font-family: var(--font-display); color: var(--ink-2); font-size: 1.35rem; font-weight: 600; letter-spacing: 0.02em;
   transition: background 300ms, border-color 300ms, color 300ms, box-shadow 300ms;
 }
 .pill[data-state="listening"] {
   color: #fff; background: rgb(255 138 42 / 0.14); border-color: rgb(255 179 107 / 0.55);
   box-shadow: 0 0 30px rgb(255 138 42 / 0.25);
 }
-.pill[data-state="listening"] .pill__text { font-size: 1.5rem; }
+.pill[data-state="listening"] .pill__text { font-size: 1.6rem; font-weight: 700; }
 .pill[data-state="speaking"] { color: var(--orange-pale); }
 
 .pill__icon { display: flex; align-items: center; justify-content: center; gap: 4px; width: 2.4rem; height: 1.8rem; }
@@ -279,6 +282,6 @@ body { cursor: none; user-select: none; -webkit-font-smoothing: antialiased; }
 .demo-bar { position: absolute; bottom: 1.25rem; left: 50%; transform: translateX(-50%); display: flex; gap: 0.5rem; }
 .demo-bar button {
   padding: 0.5rem 1rem; border-radius: 999px; border: 1px solid #44403c;
-  background: transparent; color: #a8a29e; font: inherit; cursor: pointer;
+  background: transparent; color: #a8a29e; font: inherit; cursor: pointer; white-space: nowrap;
 }
 .demo-bar button[data-active="true"] { border-color: var(--orange-soft); color: var(--orange-soft); }
