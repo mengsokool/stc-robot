@@ -57,10 +57,53 @@ robot token (`rbt_` + ตัวอักษร hex 64 ตัว) ได้จา
 และตั้งให้ Chromium เปิดแบบเต็มจออัตโนมัติหลังล็อกอิน (ต้องตั้ง Pi ให้ auto-login เข้า desktop
 ใน `raspi-config` → System Options → Boot / Auto Login)
 
+### ฮาร์ดแวร์ที่ต้องรู้บน Pi 5
+
+- **Pi 5 ไม่มีแจ็คเสียง 3.5mm** — ใช้การ์ดเสียง USB ต่อเข้าแอมป์ลำโพง (มีช่องไมค์ด้วยยิ่งดี)
+- **ไฟ 5V 5A** — ถ้าเลี้ยงจาก XY-3606 (ไม่ใช่อะแดปเตอร์ USB-C PD) ให้ใส่ `usb_max_current_enable=1`
+  ใน `/boot/firmware/config.txt` ไม่งั้น Pi จำกัดกระแส USB และ ESP32/webcam/LiDAR อาจหลุด
+- **ESP32 เสียบที่พอร์ต "USB"** ของบอร์ด (native USB) ไม่ใช่พอร์ต "COM/UART"
+
+## ฐานล้อ (ESP32-S3) — เฟส 3
+
+firmware อยู่ใน `firmware/` (PlatformIO) เลขขาทั้งหมด, ขนาดล้อ, ความเร็ว และระยะหยุดอยู่ใน
+`firmware/include/config.h` — **เช็คให้ตรงกับหุ่นจริงก่อนแฟลช**
+
+**แฟลช** (จากคอมด้วย VS Code + PlatformIO กด Upload หรือบน Pi เองก็ได้):
+
+```bash
+pip install platformio            # ครั้งแรก
+cd ~/stc-robot/firmware && pio run -t upload
+```
+
+**เช็คว่า daemon เห็น ESP32** (`[base] port = "auto"` หาเอง):
+
+```bash
+curl -s localhost:8000/api/robot/state | python3 -m json.tool   # ดู "base": connected, tofMm, ultrasonicMm
+```
+
+**ทดสอบมอเตอร์ครั้งแรก — ยกล้อให้ลอยก่อนเสมอ** ตั้ง `debug = true` ใน `config.toml` แล้ว restart:
+
+```bash
+# เดินหน้าช้า ๆ (หมุนแค่ 0.5 วินาทีต่อคำสั่ง ต้องส่งซ้ำถึงจะหมุนต่อ)
+curl -X POST localhost:8000/api/debug/drive -H 'content-type: application/json' -d '{"v":0.1,"w":0}'
+# หยุดฉุกเฉิน / ปลด
+curl -X POST localhost:8000/api/robot/estop -H 'content-type: application/json' -d '{"on":true}'
+curl -X POST localhost:8000/api/robot/estop -H 'content-type: application/json' -d '{"on":false}'
+```
+
+ล้อหมุนกลับทาง → สลับ `LEFT/RIGHT_MOTOR_INVERT`; ความเร็วที่วัดได้ติดลบตอนเดินหน้า → สลับ
+`LEFT/RIGHT_ENCODER_INVERT`; จากนั้นวัด `WHEEL_DIAMETER_M`, `TRACK_WIDTH_M`, `ENCODER_TICKS_PER_REV`
+ของจริง แล้วค่อยปรับ `PID_*`
+
+ความปลอดภัยอยู่ที่ ESP32 เอง: หยุดถ้าไม่ได้คำสั่งเกิน 0.3 วินาที, ไม่ยอมเดินหน้าเมื่อมีของใกล้กว่า
+`STOP_DISTANCE_MM`, E-stop ตัดรีเลย์ไฟมอเตอร์ และตัดไฟมอเตอร์เมื่อ Pi เงียบเกิน 3 วินาที
+
 ## อัปเดต
 
 ```bash
 cd ~/stc-robot && bash deploy/update.sh   # git pull, build, restart daemon และ Chromium
+# ถ้า firmware เปลี่ยน: cd firmware && pio run -t upload
 ```
 
 ## ใส่โปสเตอร์
