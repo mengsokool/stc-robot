@@ -25,13 +25,16 @@ while true; do
 
   # --autoplay-policy: the agent must speak without a tap first.
   # --use-fake-ui-for-media-stream: auto-allows the microphone prompt for this local page.
+  # --password-store=basic: with auto-login the keyring is locked, and Chromium would
+  #   otherwise pop an "Unlock Keyring" password prompt over the kiosk at every boot.
   "${BROWSER}" \
     --user-data-dir="${PROFILE}" \
     --kiosk "${URL}" \
     --noerrdialogs \
+    --password-store=basic \
     --disable-infobars \
     --disable-session-crashed-bubble \
-    --disable-features=Translate \
+    --disable-features=Translate,TranslateUI \
     --overscroll-history-navigation=0 \
     --disable-pinch \
     --check-for-update-interval=31536000 \
