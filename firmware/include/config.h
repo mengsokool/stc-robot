@@ -49,11 +49,20 @@
 // released. Opening it switches everything off (Pi, ESP32, motors), so the firmware only
 // does that at the end of a shutdown (see src/power.h). E-stop never touches it.
 //
-// HARDWARE: add a 10k resistor from this pin to the level that CLOSES the relay
-// (3V3 for a high-trigger module, GND for a low-trigger one). The pin floats while the
-// ESP32 resets or is being flashed; without the resistor the robot would switch off.
-#define PIN_MAIN_RELAY     4    // IN of the main relay module
-#define RELAY_ACTIVE_LOW   0    // 1 for relay modules that switch on LOW
+// The relay module is a 5V one; a 3.3V pin wired straight to IN works only one way
+// (tested 2026-11-27: on L it never lets go, on H it never pulls in). The robot's wiring:
+//
+//   module jumper on H
+//   GPIO4 ── LED (cathode at GPIO4, anode at IN) ── IN ──[1k]── 5V (module VCC)
+//
+//   GPIO HIGH: the LED blocks, the 1k lifts IN to 5V        -> relay ON
+//   GPIO LOW:  IN is pulled down through the LED (~1.8V)     -> relay OFF
+//   pin floating (ESP32 reset, flashing): IN at 5V          -> relay stays ON
+//
+// So the power also stays on while the ESP32 resets or is flashed.
+#define PIN_MAIN_RELAY     4    // IN of the main relay module, through the LED
+#define RELAY_ACTIVE_LOW   0    // 1: the relay closes when this pin is LOW
+#define RELAY_OPEN_DRAIN   0    // 1: "off" = release the pin instead of driving it
 // Pi 5 "safe to cut power" signal. In /boot/firmware/config.txt on the Pi:
 //   dtoverlay=gpio-poweroff,gpiopin=26
 // Pi GPIO26 (header pin 37) goes HIGH once the Pi has fully shut down.
@@ -104,7 +113,11 @@
 // your robot (telemetry "tof") and set it here. A reading longer than
 // CLIFF_FLOOR_MM + CLIFF_MARGIN_MM, or no valid reading for CLIFF_MISSING_MS, is a cliff:
 // the robot stops at once and may only reverse until the floor is back.
-#define CLIFF_FLOOR_MM       80
+// Per sensor (left wheel, right wheel, 3rd): the two are not mounted at the same height.
+// Measured 2026-11-27 on flat floor: left 113 mm, right 184 mm.
+#define CLIFF_FLOOR_LEFT_MM  113
+#define CLIFF_FLOOR_RIGHT_MM 184
+#define CLIFF_FLOOR_3_MM     80
 #define CLIFF_MARGIN_MM      40      // tolerates rugs, thresholds and floor tiles
 #define CLIFF_MISSING_MS     120
 #define HOST_TIMEOUT_MS      300     // no drive command for this long -> stop (host crashed/unplugged)

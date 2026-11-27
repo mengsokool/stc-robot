@@ -24,12 +24,13 @@
 //                  {"t":"err","msg":"..."}
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <Wire.h>
 #include "config.h"
 #include "drive.h"
 #include "power.h"
 #include "sensors.h"
 
-static const char* kFirmwareVersion = "0.2.0";
+static const char* kFirmwareVersion = "0.3.1";
 
 Wheel leftWheel(PIN_L_RPWM, PIN_L_LPWM, PIN_L_EN, PIN_L_ENC_A, PIN_L_ENC_B,
                 LEFT_MOTOR_INVERT, LEFT_ENCODER_INVERT);
@@ -90,6 +91,13 @@ static void sendHello(const Ranges& r) {
   JsonArray tof = doc["tof"].to<JsonArray>();
   for (int i = 0; i < 3; i++)
     if (r.tofInstalled[i]) tof.add(r.tofOk[i] ? 1 : 0);
+  // Every address that answers on I2C (wiring check). Expect 0x30, 0x31 for the cliff
+  // sensors; 0x29 = a sensor that never got re-addressed; empty = no power / SDA-SCL.
+  JsonArray i2c = doc["i2c"].to<JsonArray>();
+  for (uint8_t a = 0x08; a < 0x78; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) i2c.add(a);
+  }
   doc["haltPin"] = power::haltSignalWired();
   doc["button"] = power::buttonWired();
   sendJson(doc);
@@ -125,6 +133,9 @@ static void sendTelemetry(const Ranges& r, float cap, bool hostAlive, bool estop
     if (r.tofInstalled[i]) cliff.add(r.cliff[i] ? 1 : 0);
   JsonArray us = doc["us"].to<JsonArray>();
   for (int mm : r.ultrasonic) us.add(mm);
+  JsonArray edges = doc["usEdges"].to<JsonArray>();  // wiring check, see sensors.h
+  edges.add(sensors::echoEdges(0));
+  edges.add(sensors::echoEdges(1));
   doc["near"] = r.front();  // front ultrasonic (name kept for the daemon)
   doc["rear"] = r.rear();
   doc["cap"] = serialized(String(cap, 2));

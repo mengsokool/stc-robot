@@ -23,7 +23,19 @@ bool buttonRaw = false;
 
 void setMainRelay(bool closed) {
   if (PIN_MAIN_RELAY < 0) return;
-  digitalWrite(PIN_MAIN_RELAY, (closed ^ RELAY_ACTIVE_LOW) ? HIGH : LOW);
+  const bool high = closed ^ RELAY_ACTIVE_LOW;  // the level that gives this state
+  if (RELAY_OPEN_DRAIN && high) {
+    pinMode(PIN_MAIN_RELAY, INPUT);  // let go: the module pulls IN up to its own supply
+    return;
+  }
+  // Arduino-ESP32 3.x ignores digitalWrite on a pin that isn't an output yet, and
+  // pinMode(OUTPUT) then starts it LOW. So write, make it an output, and write again:
+  // the second write is the one that counts (the LOW in between lasts microseconds,
+  // far too short for the relay to drop).
+  const int level = high ? HIGH : LOW;
+  digitalWrite(PIN_MAIN_RELAY, level);
+  pinMode(PIN_MAIN_RELAY, OUTPUT);
+  digitalWrite(PIN_MAIN_RELAY, level);
 }
 
 [[noreturn]] void cutPower() {
@@ -47,11 +59,7 @@ namespace power {
 
 void begin() {
   // Before anything else: hold the power on so the visitor can let go of the button.
-  if (PIN_MAIN_RELAY >= 0) {
-    setMainRelay(true);  // set the level first, then drive the pin: no glitch
-    pinMode(PIN_MAIN_RELAY, OUTPUT);
-    setMainRelay(true);
-  }
+  setMainRelay(true);
   if (PIN_PI_HALTED >= 0) pinMode(PIN_PI_HALTED, INPUT_PULLDOWN);  // unwired = "not halted"
   if (PIN_POWER_BUTTON >= 0) {
     pinMode(PIN_POWER_BUTTON, BUTTON_ACTIVE_HIGH ? INPUT_PULLDOWN : INPUT_PULLUP);

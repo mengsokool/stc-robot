@@ -17,4 +17,6 @@ namespace sensors {
 void begin();
 // Non-blocking; call every loop. Returns the latest readings.
 const Ranges& poll();
+// How many times ECHO of ultrasonic i changed level since boot (0 = nothing arrives).
+uint32_t echoEdges(int i);
 }  // namespace sensors
