@@ -106,6 +106,8 @@ def main() -> None:
              f"host={last.get('host')} drivers={last.get('relay')} estop={last.get('estop')} pwr={last.get('pwr')}")
         show("standing still", None, f"v={last['v']} w={last['w']} duty={last['duty']} enc={last['enc']}")
         show("power button", None, f"pressed now: {last.get('btn')}; battery: {last.get('bat')}")
+        if "halt" in last:  # firmware 0.3.3+
+            show("Pi halted line", not last["halt"], f"halt={last['halt']} (must be False while the Pi runs)")
 
     # 3. bad input
     b.raw(b"{not json}\n")

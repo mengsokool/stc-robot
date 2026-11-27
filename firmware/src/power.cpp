@@ -85,6 +85,7 @@ bool shuttingDown() { return shutdown; }
 const char* reason() { return shutdownReason; }
 bool buttonPressed() { return buttonDown; }
 bool haltSignalWired() { return PIN_PI_HALTED >= 0; }
+bool haltSignalHigh() { return PIN_PI_HALTED >= 0 && digitalRead(PIN_PI_HALTED) == HIGH; }
 bool buttonWired() { return PIN_POWER_BUTTON >= 0; }
 
 Event poll() {

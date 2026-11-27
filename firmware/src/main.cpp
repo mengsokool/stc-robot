@@ -30,7 +30,7 @@
 #include "power.h"
 #include "sensors.h"
 
-static const char* kFirmwareVersion = "0.3.1";
+static const char* kFirmwareVersion = "0.3.3";
 
 Wheel leftWheel(PIN_L_RPWM, PIN_L_LPWM, PIN_L_EN, PIN_L_ENC_A, PIN_L_ENC_B,
                 LEFT_MOTOR_INVERT, LEFT_ENCODER_INVERT);
@@ -144,6 +144,7 @@ static void sendTelemetry(const Ranges& r, float cap, bool hostAlive, bool estop
   doc["relay"] = motorsOn;  // motor drivers enabled (name kept for the daemon)
   doc["pwr"] = power::shuttingDown() ? "shutting_down" : "on";
   doc["btn"] = power::buttonPressed();
+  doc["halt"] = power::haltSignalHigh();  // Pi GPIO26: 1 only once the Pi has halted
   float bat = batteryVolts();
   if (isnan(bat)) doc["bat"] = nullptr;
   else doc["bat"] = serialized(String(bat, 2));

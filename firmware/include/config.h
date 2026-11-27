@@ -67,7 +67,9 @@
 //   dtoverlay=gpio-poweroff,gpiopin=26
 // Pi GPIO26 (header pin 37) goes HIGH once the Pi has fully shut down.
 // Wire Pi GPIO26 -> this pin, plus a common GND. -1 = not wired (timeout only).
-#define PIN_PI_HALTED      42
+// GPIO46 is a strapping pin, but it only matters together with GPIO0 held LOW (the
+// BOOT button); the Pi keeps GPIO26 LOW while it runs and at power-on anyway.
+#define PIN_PI_HALTED      46
 #define POWEROFF_DELAY_MS    3000    // after the Pi reports halted, before cutting
 #define POWEROFF_TIMEOUT_MS  60000   // cut anyway this long after a shutdown request
 // Power button sense: reads whether the button is pressed while the robot is on.

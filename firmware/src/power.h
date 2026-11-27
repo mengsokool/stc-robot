@@ -24,6 +24,8 @@ bool shuttingDown();
 const char* reason();
 bool buttonPressed();
 bool haltSignalWired();
+// The Pi's "halted" line right now (wiring check: HIGH only once the Pi has shut down).
+bool haltSignalHigh();
 bool buttonWired();
 
 }  // namespace power
