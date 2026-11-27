@@ -1,0 +1,65 @@
+<!doctype html>
+<!-- Source of deploy/boot/prim/logo.png (the boot screen logo). Re-render on the Pi with:
+       bash deploy/boot/render-logo.sh
+     Eyes match ui/src/RobotFace.tsx (same capsule, colours and halftone dots). -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face {
+    font-family: "Chakra Petch";
+    font-weight: 700;
+    src: url("../../ui/node_modules/@fontsource/chakra-petch/files/chakra-petch-latin-700-normal.woff2") format("woff2");
+  }
+  html, body { margin: 0; background: transparent; }
+  body { width: 800px; height: 640px; display: grid; place-items: center; }
+  .logo { display: flex; flex-direction: column; align-items: center; }
+  svg { width: 520px; height: 300px; display: block; }
+  .word {
+    margin-top: 18px;
+    font-family: "Chakra Petch", sans-serif; font-weight: 700;
+    font-size: 132px; line-height: 1; letter-spacing: 0.04em;
+    color: #ffe6cc;
+    text-shadow: 0 0 28px rgb(255 138 42 / 0.45);
+  }
+</style>
+</head>
+<body>
+<div class="logo">
+  <svg viewBox="150 70 500 270">
+    <defs>
+      <radialGradient id="inner" cx="50%" cy="55%" r="60%">
+        <stop offset="0%" stop-color="#ff8a2a" stop-opacity="0.55"/>
+        <stop offset="60%" stop-color="#c2410c" stop-opacity="0.18"/>
+        <stop offset="100%" stop-color="#000" stop-opacity="0"/>
+      </radialGradient>
+      <pattern id="dots" width="9" height="9" patternUnits="userSpaceOnUse">
+        <circle cx="4.5" cy="4.5" r="1.6" fill="#ffc48a"/>
+      </pattern>
+      <radialGradient id="dotfade" cx="50%" cy="55%" r="55%">
+        <stop offset="0%" stop-color="#fff" stop-opacity="0.9"/>
+        <stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+      </radialGradient>
+      <mask id="dotmask" maskContentUnits="objectBoundingBox">
+        <rect width="1" height="1" fill="url(#dotfade)"/>
+      </mask>
+      <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+        <feGaussianBlur stdDeviation="14"/>
+      </filter>
+      <g id="eye">
+        <rect x="-59" y="-95" width="118" height="190" rx="59" fill="url(#inner)"/>
+        <rect x="-59" y="-95" width="118" height="190" rx="59" fill="url(#dots)" mask="url(#dotmask)"/>
+        <rect x="-59" y="-95" width="118" height="190" rx="59" fill="none" stroke="#ffb36b" stroke-width="7"/>
+      </g>
+      <g id="eyes">
+        <use href="#eye" transform="translate(290 205)"/>
+        <use href="#eye" transform="translate(510 205)"/>
+      </g>
+    </defs>
+    <g filter="url(#glow)" opacity="0.7"><use href="#eyes"/></g>
+    <use href="#eyes"/>
+  </svg>
+  <div class="word">Prim</div>
+</div>
+</body>
+</html>

@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Prim
+Description=Prim robot: the robot's eyes and name on black, at boot and shutdown
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/prim
+ScriptFile=/usr/share/plymouth/themes/prim/prim.script

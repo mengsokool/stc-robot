@@ -93,8 +93,11 @@ export function App() {
 
   // ---- screens before normal operation ----------------------------------------------
   if (poweringOff && power) return <PowerScreen power={power} daemonConnected={daemon.connected} />;
-  if (!daemon.connected || !ui) return <Splash />;
+  if (!ui) return <Splash />;
+  // Pairing restarts the daemon; keep the setup on screen through that short disconnect
+  // (it would otherwise unmount and start over at the welcome screen).
   if (!ui.setupDone) return <SetupWizard ui={ui} />;
+  if (!daemon.connected) return <Splash />;
   if (ui.awaitingChoice) return <ModeChooser ui={ui} />;
 
   // ---- normal operation -------------------------------------------------------------

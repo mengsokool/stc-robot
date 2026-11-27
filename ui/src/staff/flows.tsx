@@ -19,21 +19,37 @@ export function Splash({ text = "กำลังเริ่มระบบ" }: 
 // ---------------------------------------------------------------- first-time setup
 
 const STEPS = ["Wi-Fi", "STC Link", "PIN", "ตรวจเครื่อง"] as const;
+const STEP_KEY = "stc-robot.setup-step";
 
 export function SetupWizard({ ui }: { ui: UiState }) {
-  const [step, setStep] = useState(-1); // -1 = welcome
+  // -1 = welcome. Remembered for this browser session, so a reload carries on where it was.
+  const [step, setStep] = useState(() => Number(sessionStorage.getItem(STEP_KEY) ?? -1));
+  useEffect(() => sessionStorage.setItem(STEP_KEY, String(step)), [step]);
   const [pinFirst, setPinFirst] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [finishError, setFinishError] = useState<string | null>(null);
 
-  const next = () => setStep((s) => s + 1);
+  // Which way we're moving, so a finished step is skipped in that direction.
+  const dir = useRef<1 | -1>(1);
+  const next = () => {
+    dir.current = 1;
+    setStep((s) => s + 1);
+  };
+  const back = () => {
+    dir.current = -1;
+    setPinFirst(null);
+    setPinError(null);
+    setFinishError(null);
+    setStep((s) => s - 1);
+  };
 
-  // Skip what's already done (e.g. token from the installer, PIN set before a restart).
+  // Skip what's already done (e.g. token from the installer, PIN set before a restart),
+  // going forward or back. A set PIN is changed from the staff menu, not here.
   useEffect(() => {
-    if (step === 0 && !ui.wifiAvailable) next();
-    if (step === 1 && ui.paired) next();
-    if (step === 2 && ui.hasPin) next();
+    const done =
+      (step === 0 && !ui.wifiAvailable) || (step === 1 && ui.paired) || (step === 2 && ui.hasPin);
+    if (done) setStep((s) => s + dir.current);
   }, [step, ui.wifiAvailable, ui.paired, ui.hasPin]);
 
   const savePin = async (pin: string) => {
@@ -63,6 +79,7 @@ export function SetupWizard({ ui }: { ui: UiState }) {
     setBusy(true);
     try {
       await api("/api/robot/setup-done", { body: {} });
+      sessionStorage.removeItem(STEP_KEY);
     } catch (e) {
       setFinishError((e as Error).message);
     } finally {
@@ -84,14 +101,20 @@ export function SetupWizard({ ui }: { ui: UiState }) {
 
   return (
     <div className="screen">
-      <header className="steps" aria-label="ขั้นตอน">
-        {STEPS.map((label, i) => (
-          <span key={label} data-state={i < step ? "done" : i === step ? "now" : "todo"}>
-            <i>{i < step ? "✓" : i + 1}</i>
-            {label}
-          </span>
-        ))}
-      </header>
+      <div className="wizard-top">
+        <button className="back-button" onClick={back} disabled={busy}>
+          <svg viewBox="0 0 24 24" aria-hidden><path d="M15 5l-7 7 7 7" /></svg>
+          ย้อนกลับ
+        </button>
+        <header className="steps" aria-label="ขั้นตอน">
+          {STEPS.map((label, i) => (
+            <span key={label} data-state={i < step ? "done" : i === step ? "now" : "todo"}>
+              <i>{i < step ? "✓" : i + 1}</i>
+              {label}
+            </span>
+          ))}
+        </header>
+      </div>
 
       <section className="screen__body">
         {step === 0 && (

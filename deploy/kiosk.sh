@@ -12,6 +12,9 @@ done
 
 BROWSER="$(command -v chromium || command -v chromium-browser)"
 PROFILE="${HOME}/.cache/stc-robot-kiosk"
+# Under cage (appliance.sh) there is no X server: talk Wayland directly.
+PLATFORM=()
+[ -n "${WAYLAND_DISPLAY:-}" ] && PLATFORM=(--ozone-platform=wayland)
 
 # One kiosk at a time, even if the autostart fires twice.
 exec 9>"${XDG_RUNTIME_DIR:-/tmp}/stc-robot-kiosk.lock"
@@ -29,7 +32,8 @@ while true; do
   #   otherwise pop an "Unlock Keyring" password prompt over the kiosk at every boot.
   "${BROWSER}" \
     --user-data-dir="${PROFILE}" \
-    --kiosk "${URL}" \
+    "${PLATFORM[@]}" \
+    --kiosk "${URL}/?kiosk" \
     --noerrdialogs \
     --password-store=basic \
     --disable-infobars \

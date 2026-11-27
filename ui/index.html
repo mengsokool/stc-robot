@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <!-- Kiosk: never offer Google Translate over the robot's face. -->
     <meta name="google" content="notranslate" />
+    <!-- Black from the first frame: boot logo -> robot screen without a white flash. -->
+    <meta name="color-scheme" content="dark" />
+    <style>html, body { background: #000; }</style>
+    <script>
+      // The robot's own screen (kiosk.sh): hide the pointer everywhere (styles.css .kiosk).
+      if (new URLSearchParams(location.search).has("kiosk")) document.documentElement.classList.add("kiosk");
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>STC Robot</title>
   </head>

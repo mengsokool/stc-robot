@@ -1,0 +1,32 @@
+# Prim boot / shutdown screen: black, the logo (eyes + "Prim") fades in, then breathes softly.
+# No progress bar, no text, no messages.
+
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+logo.image = Image("logo.png");
+# Logo height = 45% of the screen height, whatever the screen.
+scale = (Window.GetHeight() * 0.45) / logo.image.GetHeight();
+logo.image = logo.image.Scale(logo.image.GetWidth() * scale, logo.image.GetHeight() * scale);
+logo.sprite = Sprite(logo.image);
+logo.sprite.SetX(Window.GetX() + Window.GetWidth() / 2 - logo.image.GetWidth() / 2);
+logo.sprite.SetY(Window.GetY() + Window.GetHeight() / 2 - logo.image.GetHeight() / 2);
+logo.sprite.SetOpacity(0);
+
+frame = 0;
+fun refresh_callback() {
+  frame++;
+  # Plymouth refreshes at 50 fps: fade in over ~1.2 s, then breathe between 80% and 100%.
+  if (frame < 60) {
+    logo.sprite.SetOpacity(frame / 60);
+  } else {
+    logo.sprite.SetOpacity(0.9 + 0.1 * Math.Cos((frame - 60) / 50 * 3.14159 / 1.5));
+  }
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+# Nothing to show for these: keep the screen clean.
+fun message_callback(text) { }
+Plymouth.SetMessageFunction(message_callback);
+fun display_normal_callback() { }
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
