@@ -14,6 +14,8 @@
 //                  {"cmd":"stop"}
 //                  {"cmd":"estop","on":true}          latched until {"cmd":"estop","on":false}
 //                  {"cmd":"ping"}                     -> hello
+//                  {"cmd":"bench","on":true}          wheels lifted: ignore cliff/distance sensors
+//                  {"cmd":"raw","l":0.2,"r":0.2}      bench only: fixed duty per wheel; resend >= 5 Hz
 //                  {"cmd":"poweroff"}                 the Pi is shutting down: cut power once it has halted
 //                  {"cmd":"poweroff","cancel":true}   the Pi could not shut down after all
 //   robot -> host  {"t":"hello","fw":"0.2.0","tof":[1,1],"haltPin":true,"button":true}
@@ -30,7 +32,7 @@
 #include "power.h"
 #include "sensors.h"
 
-static const char* kFirmwareVersion = "0.3.3";
+static const char* kFirmwareVersion = "0.3.4";
 
 Wheel leftWheel(PIN_L_RPWM, PIN_L_LPWM, PIN_L_EN, PIN_L_ENC_A, PIN_L_ENC_B,
                 LEFT_MOTOR_INVERT, LEFT_ENCODER_INVERT);
@@ -41,6 +43,12 @@ DiffDrive drive(leftWheel, rightWheel);
 static bool estopLatched = false;   // set by the host
 static uint32_t lastDriveMs = 0;    // last drive command
 static uint32_t lastHostMs = 0;     // last message of any kind
+// Bench calibration (robot on a stand, wheels in the air). The floor sensors see "cliff"
+// there, so bench mode ignores them; E-stop, the host watchdog and shutdown still apply.
+// Off at every boot; the calibration script switches it off when done.
+static bool benchMode = false;
+static float rawL = 0, rawR = 0;
+static uint32_t lastRawMs = 0;
 static char lineBuf[256];
 static size_t lineLen = 0;
 
@@ -144,7 +152,8 @@ static void sendTelemetry(const Ranges& r, float cap, bool hostAlive, bool estop
   doc["relay"] = motorsOn;  // motor drivers enabled (name kept for the daemon)
   doc["pwr"] = power::shuttingDown() ? "shutting_down" : "on";
   doc["btn"] = power::buttonPressed();
-  doc["halt"] = power::haltSignalHigh();  // Pi GPIO26: 1 only once the Pi has halted
+  doc["halt"] = power::haltSignalHigh();
+  if (benchMode) doc["bench"] = true;  // Pi GPIO26: 1 only once the Pi has halted
   float bat = batteryVolts();
   if (isnan(bat)) doc["bat"] = nullptr;
   else doc["bat"] = serialized(String(bat, 2));
@@ -175,6 +184,23 @@ static void handleLine(const char* line, const Ranges& r) {
   } else if (strcmp(cmd, "estop") == 0) {
     estopLatched = doc["on"] | true;
     if (estopLatched) drive.stopNow();
+  } else if (strcmp(cmd, "bench") == 0) {
+    benchMode = doc["on"] | false;
+    rawL = rawR = 0;
+    drive.stopNow();
+  } else if (strcmp(cmd, "raw") == 0) {
+    if (!benchMode) {
+      sendError("raw needs bench mode");
+      return;
+    }
+    float l = doc["l"] | 0.0f, rr = doc["r"] | 0.0f;
+    if (!isfinite(l) || !isfinite(rr)) {
+      sendError("bad raw values");
+      return;
+    }
+    rawL = constrain(l, -1.0f, 1.0f);
+    rawR = constrain(rr, -1.0f, 1.0f);
+    lastRawMs = millis();
   } else if (strcmp(cmd, "ping") == 0) {
     sendHello(r);
   } else if (strcmp(cmd, "poweroff") == 0) {
@@ -254,15 +280,21 @@ void loop() {
 
   // A wheel is near an edge: stop right now, don't wait for the next control tick.
   static bool wasCliff = false;
-  const bool cliff = r.anyCliff();
+  const bool cliff = !benchMode && r.anyCliff();
   if (cliff && !wasCliff) drive.stopNow();
   wasCliff = cliff;
 
   if (now - lastControlMs >= 1000 / CONTROL_HZ) {
     float dt = (now - lastControlMs) / 1000.0f;
     lastControlMs = now;
-    if (!driving) drive.setTarget(0, 0);  // watchdog: no fresh command -> stop
-    drive.update(dt, forwardCap(r), reverseCap(r), !cliff, motorsOn);
+    const bool raw = benchMode && now - lastRawMs < HOST_TIMEOUT_MS;
+    if (raw) {
+      drive.updateRaw(dt, rawL, rawR, motorsOn);
+    } else {
+      if (!driving) drive.setTarget(0, 0);  // watchdog: no fresh command -> stop
+      if (benchMode) drive.update(dt, 1.f, 1.f, true, motorsOn);
+      else drive.update(dt, forwardCap(r), reverseCap(r), !cliff, motorsOn);
+    }
   }
 
   if (now - lastTelemetryMs >= 1000 / TELEMETRY_HZ) {

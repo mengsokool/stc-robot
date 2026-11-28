@@ -10,12 +10,15 @@ class Wheel {
   void enable(bool on);
   // Closed-loop speed control; call at CONTROL_HZ with the loop period.
   void update(float targetMps, float dt);
+  // Bench calibration: fixed duty, no speed loop (speed is still measured).
+  void driveRaw(float duty, float dt);
   void stop();                       // duty 0 and reset the integrator
   float speedMps() const { return speed_; }
   int64_t ticks() const;
   float duty() const { return duty_; }
 
  private:
+  void measure(float dt);
   void writeDuty(float duty);        // -1..1
   int rpwm_, lpwm_, en_, encA_, encB_;
   bool invertMotor_, invertEncoder_;
@@ -34,6 +37,8 @@ class DiffDrive {
   // forwardCap / reverseCap: 0..1 speed multipliers from the front / rear sensors.
   // turnAllowed = false (cliff under a wheel): no rotation, only straight reversing.
   void update(float dt, float forwardCap, float reverseCap, bool turnAllowed, bool allowed);
+  // Bench calibration (wheels off the ground): raw duty per wheel, no ramps, no caps.
+  void updateRaw(float dt, float leftDuty, float rightDuty, bool allowed);
   void stopNow();                    // immediate stop, also clears the target
   float measuredV() const;
   float measuredW() const;

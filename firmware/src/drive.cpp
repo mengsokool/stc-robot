@@ -98,12 +98,22 @@ void Wheel::stop() {
   writeDuty(0);
 }
 
-void Wheel::update(float targetMps, float dt) {
+void Wheel::measure(float dt) {
   int64_t now = ticks();
   float measured = (now - lastTicks_) * kMetersPerTick / dt;
   lastTicks_ = now;
   // Light low-pass: encoder steps at 50 Hz are coarse at walking speeds.
   speed_ = 0.6f * speed_ + 0.4f * measured;
+}
+
+void Wheel::driveRaw(float duty, float dt) {
+  measure(dt);
+  integral_ = 0;
+  writeDuty(duty);
+}
+
+void Wheel::update(float targetMps, float dt) {
+  measure(dt);
 
   if (fabsf(targetMps) < 0.005f) {
     stop();
@@ -161,6 +171,14 @@ void DiffDrive::update(float dt, float forwardCap, float reverseCap, bool turnAl
   float half = TRACK_WIDTH_M / 2;
   left_.update(cmdV_ - cmdW_ * half, dt);
   right_.update(cmdV_ + cmdW_ * half, dt);
+}
+
+void DiffDrive::updateRaw(float dt, float leftDuty, float rightDuty, bool allowed) {
+  targetV_ = targetW_ = cmdV_ = cmdW_ = 0;
+  left_.enable(allowed);
+  right_.enable(allowed);
+  left_.driveRaw(allowed ? leftDuty : 0, dt);
+  right_.driveRaw(allowed ? rightDuty : 0, dt);
 }
 
 float DiffDrive::measuredV() const { return (left_.speedMps() + right_.speedMps()) / 2; }
