@@ -143,8 +143,14 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
   // Set by interrupt(): drop the rest of the current reply that Gemini is still streaming.
   const dropAgentAudioRef = useRef(false);
   const syncMicGate = () => {
-    recorderRef.current?.setAgentSpeaking(agentTurnActiveRef.current || agentPlayingRef.current);
+    recorderRef.current?.setAgentSpeaking(
+      agentTurnActiveRef.current || agentPlayingRef.current || pendingToolsRef.current.size > 0
+    );
   };
+  // Tool calls Gemini is still waiting on. The mic is gated like during a reply, so noise at
+  // the device can't make Gemini abandon the question it is looking up.
+  const pendingToolsRef = useRef<Set<string>>(new Set());
+  const thinkingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isPreloadingToolsRef = useRef<boolean>(false);
 
   const prefetchTools = useCallback(async () => {
@@ -259,6 +265,8 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
       clearTimeout(idleSleepTimerRef.current);
       idleSleepTimerRef.current = null;
     }
+    if (thinkingTimerRef.current) clearTimeout(thinkingTimerRef.current);
+    pendingToolsRef.current.clear();
 
     try {
       recorderRef.current?.stop();
@@ -336,6 +344,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
       agentTurnActiveRef.current = false;
       agentPlayingRef.current = false;
       dropAgentAudioRef.current = false;
+      pendingToolsRef.current.clear();
       dismissNotification();
       resetIdleSleepTimer(40000);
       addEvent("system", "กำลังเริ่มเซสชัน PR Agent...", `Visitor: ${visitorType}, Voice: ${voiceName}`);
@@ -418,7 +427,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           if (vol > 0.05) resetIdleSleepTimer(35000);
         },
         (isPlaying) => {
-          setOrbState(isPlaying ? "speaking" : "idle");
+          setOrbState(isPlaying ? "speaking" : pendingToolsRef.current.size > 0 ? "thinking" : "idle");
           if (isPlaying) resetIdleSleepTimer(35000);
           // Stricter mic rules apply only while the agent is talking.
           agentPlayingRef.current = isPlaying;
@@ -455,15 +464,19 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           // and dispatches serverContent.interrupted.
         },
         onSpeechEnd: () => {
-          // High-speed Turn Completion: notify Gemini Live to evaluate and speak immediately!
-          // Never while the agent is replying: a clientContent message makes Gemini drop the
-          // reply in progress (verified against the Live API), so background chatter that
-          // goes quiet would cut the agent off. Gemini's own VAD ends turns in that case.
+          // We stop sending audio when the visitor goes quiet, so tell Gemini the stream paused:
+          // it then answers at once. (audioStreamEnd does not interrupt it; see the client.)
+          if (!clientRef.current) return;
+          clientRef.current.sendAudioStreamEnd();
           if (agentTurnActiveRef.current || agentPlayingRef.current) return;
-          if (clientRef.current) {
-            clientRef.current.sendClientTurnComplete();
-            setOrbState("thinking");
-          }
+          setOrbState("thinking");
+          // It may have been only noise, which Gemini does not answer.
+          if (thinkingTimerRef.current) clearTimeout(thinkingTimerRef.current);
+          thinkingTimerRef.current = setTimeout(() => {
+            const busy =
+              agentTurnActiveRef.current || agentPlayingRef.current || pendingToolsRef.current.size > 0;
+            if (!busy) setOrbState("idle");
+          }, 8000);
         },
       });
       recorderRef.current = recorder;
@@ -528,6 +541,16 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
         },
         onToolCall: async (call) => {
           const startTime = performance.now();
+          pendingToolsRef.current.add(call.id);
+          syncMicGate();
+          resetIdleSleepTimer(35000);
+          // Answer the call, unless Gemini cancelled it or the session ended meanwhile.
+          const respond = (response: Record<string, unknown>) => {
+            if (clientRef.current !== client || !pendingToolsRef.current.delete(call.id)) return;
+            syncMicGate();
+            resetIdleSleepTimer(35000);
+            client.sendToolResponse([{ id: call.id, name: call.name, response }]);
+          };
           setOrbState("thinking");
           const toolTitle = TOOL_TITLES[call.name] || call.name;
           showNotification(toolTitle, `กำลังประมวลผลคำสั่ง...`);
@@ -579,28 +602,18 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
               durationMs
             );
 
-            if (clientRef.current) {
-              clientRef.current.sendToolResponse([
-                {
-                  id: call.id,
-                  name: call.name,
-                  response: output,
-                },
-              ]);
-            }
+            respond(output);
           } catch (e: any) {
             console.error(`[useStcLive] Tool execution error for ${call.name}:`, e);
             addEvent("error", `ข้อผิดพลาดใน Tool: ${call.name}`, e?.message);
-            if (clientRef.current) {
-              clientRef.current.sendToolResponse([
-                {
-                  id: call.id,
-                  name: call.name,
-                  response: { error: e?.message || "Tool execution failed" },
-                },
-              ]);
-            }
+            respond({ error: e?.message || "Tool execution failed" });
           }
+        },
+        onToolCallCancelled: (ids) => {
+          ids.forEach((id) => pendingToolsRef.current.delete(id));
+          syncMicGate();
+          if (pendingToolsRef.current.size === 0 && !agentPlayingRef.current) setOrbState("idle");
+          addEvent("system", "ยกเลิกการเรียกเครื่องมือ (ผู้ใช้พูดต่อ)");
         },
         onInterrupted: () => {
           captionNewTurnRef.current = true;
@@ -621,7 +634,8 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           syncMicGate();
           playerRef.current?.resetTurn();
           setTimeout(() => {
-            if (!playerRef.current?.isPlaying) {
+            // A spoken "let me check" can end its turn while the lookup still runs.
+            if (!playerRef.current?.isPlaying && pendingToolsRef.current.size === 0) {
               setOrbState("idle");
             }
           }, 100);
@@ -721,6 +735,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
 
       if (notificationTimerRef.current) clearTimeout(notificationTimerRef.current);
       if (idleSleepTimerRef.current) clearTimeout(idleSleepTimerRef.current);
+      if (thinkingTimerRef.current) clearTimeout(thinkingTimerRef.current);
 
       try {
         presenceDetectorRef.current?.stop();

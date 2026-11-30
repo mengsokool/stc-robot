@@ -29,6 +29,8 @@ export interface LiveClientConfig {
   /** Text of what the agent is saying, in pieces as it speaks (turns on output transcription). */
   onOutputTranscript?: (text: string) => void;
   onToolCall?: (call: { id: string; name: string; args: Record<string, unknown> }) => void;
+  /** Gemini dropped these calls (the visitor spoke over them); their results must not be sent. */
+  onToolCallCancelled?: (ids: string[]) => void;
   onInterrupted?: () => void;
   onTurnComplete?: () => void;
 }
@@ -177,6 +179,12 @@ export class GeminiLiveClient {
         }
       }
 
+      const cancelledIds = msg.toolCallCancellation?.ids;
+      if (Array.isArray(cancelledIds)) {
+        console.log("[GeminiLive] Tool calls cancelled:", cancelledIds);
+        this.config.onToolCallCancelled?.(cancelledIds);
+      }
+
       if (msg.serverContent?.turnComplete) {
         this.config.onTurnComplete?.();
       }
@@ -203,18 +211,19 @@ export class GeminiLiveClient {
   }
 
   /**
-   * Notify server that the user speech turn has completed
-   * This forces Gemini Live to evaluate and respond immediately without waiting for server silence timeout!
+   * The mic stream paused (the visitor stopped talking): Gemini answers what it heard right
+   * away instead of waiting for silence we don't send.
+   * Never signal this with an empty clientContent turn: that interrupts Gemini, which throws
+   * away the audio it has not processed yet and cancels tool calls that are running.
    */
-  sendClientTurnComplete() {
+  sendAudioStreamEnd() {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.isSetupComplete) {
       return;
     }
 
     const msg = {
-      clientContent: {
-        turns: [],
-        turnComplete: true
+      realtimeInput: {
+        audioStreamEnd: true
       }
     };
 
