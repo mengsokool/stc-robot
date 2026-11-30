@@ -1,6 +1,9 @@
 #include "sensors.h"
 #include <VL53L0X.h>
 #include <Wire.h>
+#include <driver/gpio.h>
+#include <esp_rom_gpio.h>
+#include <soc/gpio_sig_map.h>
 #include "config.h"
 
 namespace {
@@ -14,16 +17,59 @@ VL53L0X tof[3];
 const int kFloorMm[3] = {CLIFF_FLOOR_LEFT_MM, CLIFF_FLOOR_RIGHT_MM, CLIFF_FLOOR_3_MM};
 uint32_t tofReadAt[3] = {0, 0, 0};
 uint32_t tofFloorAt[3] = {0, 0, 0};  // last reading that looked like floor
-int tofTimeouts[3] = {0, 0, 0};      // I2C timeouts in a row
+int tofFails[3] = {0, 0, 0};         // failed reads in a row
 uint32_t tofRetryAt = 0;
-constexpr uint32_t kTofRetryMs = 2000;  // a missing sensor is tried again this often
-constexpr int kTofLostAfter = 30;       // timeouts in a row (~1 s): treat as unplugged
+constexpr uint32_t kTofRetryMs = 500;   // a missing sensor is tried again this often
+constexpr int kTofLostAfter = 8;        // failed reads in a row: set it up again
+constexpr uint32_t kI2cHz = 100000;     // slow on purpose: hand-made wiring next to the motors
+uint32_t tofLosses = 0, busRecoveries = 0;
 
 Ranges ranges;
 
 void holdInReset(int i) {
   pinMode(kXshut[i], OUTPUT);
   digitalWrite(kXshut[i], LOW);  // also keeps it off the bus at the shared 0x29
+}
+
+void startBus() {
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, kI2cHz);
+  Wire.setTimeOut(10);  // a dead bus must not hold up the control loop
+}
+
+// Frees a hung bus. Motor noise can leave a sensor waiting in the middle of a byte, holding
+// SDA low, or leave the ESP32's I2C driver stuck: clock the sensor out of it, send a STOP
+// and start the driver afresh.
+void recoverBus() {
+  busRecoveries++;
+  Wire.end();
+  pinMode(PIN_I2C_SDA, INPUT_PULLUP);
+  digitalWrite(PIN_I2C_SCL, HIGH);
+  pinMode(PIN_I2C_SCL, OUTPUT_OPEN_DRAIN);
+  digitalWrite(PIN_I2C_SCL, HIGH);
+  for (int i = 0; i < 9; i++) {
+    digitalWrite(PIN_I2C_SCL, LOW);
+    delayMicroseconds(6);
+    digitalWrite(PIN_I2C_SCL, HIGH);
+    delayMicroseconds(6);
+  }
+  digitalWrite(PIN_I2C_SCL, LOW);
+  delayMicroseconds(6);
+  pinMode(PIN_I2C_SDA, OUTPUT_OPEN_DRAIN);
+  digitalWrite(PIN_I2C_SDA, LOW);
+  delayMicroseconds(6);
+  digitalWrite(PIN_I2C_SCL, HIGH);
+  delayMicroseconds(6);
+  digitalWrite(PIN_I2C_SDA, HIGH);  // SDA rising while SCL is high = STOP
+  delayMicroseconds(6);
+  startBus();
+}
+
+void markLost(int i) {
+  tofLosses++;
+  ranges.tofOk[i] = false;
+  ranges.tof[i] = -1;
+  ranges.cliff[i] = true;
+  holdInReset(i);
 }
 
 // Wakes sensor i (it boots at 0x29) and moves it to its own address. The others are
@@ -43,7 +89,7 @@ bool initTof(int i) {
   tof[i].setMeasurementTimingBudget(33000);
   tof[i].startContinuous();
   tofFloorAt[i] = millis();  // grace period until the first readings arrive
-  tofTimeouts[i] = 0;
+  tofFails[i] = 0;
   return true;
 }
 
@@ -60,6 +106,15 @@ void pollTof() {
       if (!retried && now - tofRetryAt >= kTofRetryMs) {
         retried = true;
         tofRetryAt = now;
+        // A sensor that has just reset itself also sits at 0x29 and would answer together
+        // with this one: take it down too and set it up in turn.
+        bool anyOk = false;
+        for (int j = 0; j < 3; j++) {
+          if (!ranges.tofOk[j]) continue;
+          if (tofFails[j] > 0) markLost(j);
+          else anyOk = true;
+        }
+        if (!anyOk) recoverBus();  // nothing answers: suspect the bus, not the sensors
         ranges.tofOk[i] = initTof(i);
       }
       continue;
@@ -68,15 +123,16 @@ void pollTof() {
     if (now - tofReadAt[i] >= 35) {
       uint16_t mm = tof[i].readRangeContinuousMillimeters();
       tofReadAt[i] = now;
-      bool timeout = tof[i].timeoutOccurred();
-      tofTimeouts[i] = timeout ? tofTimeouts[i] + 1 : 0;
-      if (tofTimeouts[i] >= kTofLostAfter) {  // gone (power, wire): start over
-        ranges.tofOk[i] = false;
-        holdInReset(i);
+      // A sensor that was reset by noise (back at 0x29) does not time out: it just never
+      // answers, and the library hands back 0xFFFF at once. Count that as a failure too.
+      bool failed = tof[i].timeoutOccurred() || tof[i].last_status != 0 || mm == 0xFFFF;
+      tofFails[i] = failed ? tofFails[i] + 1 : 0;
+      if (tofFails[i] >= kTofLostAfter) {  // gone (noise, power, wire): start over
+        markLost(i);
         continue;
       }
       // Up to ~2 m: a long reading is exactly what a drop looks like.
-      bool valid = !timeout && mm < 2000;
+      bool valid = !failed && mm < 2000;
       ranges.tof[i] = valid ? mm : -1;
       if (valid && mm <= kFloorMm[i] + CLIFF_MARGIN_MM) tofFloorAt[i] = now;
     }
@@ -149,7 +205,7 @@ void pollSonar() {
 
 namespace sensors {
 void begin() {
-  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
+  startBus();
 
   // Hold every ToF in reset, then wake them one at a time and re-address each.
   for (int i = 0; i < 3; i++)
@@ -177,6 +233,23 @@ const Ranges& poll() {
   pollTof();
   pollSonar();
   return ranges;
+}
+
+uint32_t tofLossCount() { return tofLosses; }
+uint32_t busRecoveryCount() { return busRecoveries; }
+
+void simulateTofFault(bool hangBus) {
+  for (int i = 0; i < 3; i++) {
+    if (!ranges.tofInstalled[i]) continue;
+    holdInReset(i);
+    delay(2);
+    pinMode(kXshut[i], INPUT);  // back at 0x29, as after a glitch; our state is not updated
+  }
+  if (hangBus) {
+    // Hold SDA low while the I2C driver stays active, as a stuck sensor does.
+    gpio_set_level((gpio_num_t)PIN_I2C_SDA, 0);
+    esp_rom_gpio_connect_out_signal(PIN_I2C_SDA, SIG_GPIO_OUT_IDX, false, false);
+  }
 }
 
 uint32_t echoEdges(int i) { return (i >= 0 && i < 2) ? sonar[i].edges : 0; }

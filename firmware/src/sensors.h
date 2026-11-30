@@ -19,4 +19,9 @@ void begin();
 const Ranges& poll();
 // How many times ECHO of ultrasonic i changed level since boot (0 = nothing arrives).
 uint32_t echoEdges(int i);
+// Since boot: how often a cliff sensor stopped answering, and how often the I2C bus was freed.
+uint32_t tofLossCount();
+uint32_t busRecoveryCount();
+// Bench check of the recovery: reset every ToF behind the firmware's back (and hold SDA low).
+void simulateTofFault(bool hangBus);
 }  // namespace sensors

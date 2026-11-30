@@ -102,7 +102,7 @@
 #define MAX_ACCEL_MPS2       0.40f   // ramp so a tall robot doesn't rock or tip
 #define PWM_FREQ_HZ          20000   // above hearing range
 #define PWM_BITS             10
-#define PWM_MIN_DUTY         0.12f   // below this the gear motors don't turn (deadband)
+#define PWM_MIN_DUTY         0.13f   // below this the gear motors don't start (measured 2026-11-30, wheels lifted)
 
 // ---- Safety distances (mm) ------------------------------------------------------
 // Front ultrasonic (upper body): forward motion is refused closer than STOP, slowed below SLOW.
@@ -127,7 +127,10 @@
 // ---- Speed controller (per wheel, on wheel speed in m/s) -------------------------
 #define PID_KP               1.6f
 #define PID_KI               4.0f
-#define PID_FF               2.2f    // feed-forward: duty per m/s (tune so open-loop is close)
+// Open-loop duty = PWM_STATIC_DUTY + PID_FF * speed. Measured 2026-11-30 with the wheels lifted,
+// both wheels alike; the loop adds what the load on the floor needs.
+#define PID_FF               0.6f
+#define PWM_STATIC_DUTY      0.09f   // friction: the duty that only just keeps a wheel turning
 
 // ---- Loop rates -----------------------------------------------------------------
 #define CONTROL_HZ           50

@@ -122,9 +122,11 @@ void Wheel::update(float targetMps, float dt) {
 
   float error = targetMps - speed_;
   integral_ = clampf(integral_ + error * dt, -0.25f, 0.25f);
-  float duty = PID_FF * targetMps + PID_KP * error + PID_KI * integral_;
-  // Jump over the gearbox deadband so small speeds still move the robot.
-  if (fabsf(duty) > 0.001f && fabsf(duty) < PWM_MIN_DUTY) duty = copysignf(PWM_MIN_DUTY, duty);
+  float duty = copysignf(PWM_STATIC_DUTY, targetMps) + PID_FF * targetMps + PID_KP * error + PID_KI * integral_;
+  // Jump over the gearbox deadband so small speeds still move the robot. Only from a
+  // standstill: a turning wheel keeps going on less, and forcing it up makes it hunt.
+  const bool standstill = fabsf(speed_) < 0.01f;
+  if (standstill && fabsf(duty) > 0.001f && fabsf(duty) < PWM_MIN_DUTY) duty = copysignf(PWM_MIN_DUTY, duty);
   writeDuty(duty);
 }
 

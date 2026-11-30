@@ -16,6 +16,7 @@
 //                  {"cmd":"ping"}                     -> hello
 //                  {"cmd":"bench","on":true}          wheels lifted: ignore cliff/distance sensors
 //                  {"cmd":"raw","l":0.2,"r":0.2}      bench only: fixed duty per wheel; resend >= 5 Hz
+//                  {"cmd":"toffault","bus":false}     bench only: glitch the cliff sensors (recovery test)
 //                  {"cmd":"poweroff"}                 the Pi is shutting down: cut power once it has halted
 //                  {"cmd":"poweroff","cancel":true}   the Pi could not shut down after all
 //   robot -> host  {"t":"hello","fw":"0.2.0","tof":[1,1],"haltPin":true,"button":true}
@@ -32,7 +33,7 @@
 #include "power.h"
 #include "sensors.h"
 
-static const char* kFirmwareVersion = "0.3.4";
+static const char* kFirmwareVersion = "0.3.6";
 
 Wheel leftWheel(PIN_L_RPWM, PIN_L_LPWM, PIN_L_EN, PIN_L_ENC_A, PIN_L_ENC_B,
                 LEFT_MOTOR_INVERT, LEFT_ENCODER_INVERT);
@@ -139,6 +140,9 @@ static void sendTelemetry(const Ranges& r, float cap, bool hostAlive, bool estop
   JsonArray cliff = doc["cliff"].to<JsonArray>();
   for (int i = 0; i < 3; i++)
     if (r.tofInstalled[i]) cliff.add(r.cliff[i] ? 1 : 0);
+  JsonArray tofFix = doc["tofFix"].to<JsonArray>();  // [sensor losses, bus recoveries] since boot
+  tofFix.add(sensors::tofLossCount());
+  tofFix.add(sensors::busRecoveryCount());
   JsonArray us = doc["us"].to<JsonArray>();
   for (int mm : r.ultrasonic) us.add(mm);
   JsonArray edges = doc["usEdges"].to<JsonArray>();  // wiring check, see sensors.h
@@ -201,6 +205,9 @@ static void handleLine(const char* line, const Ranges& r) {
     rawL = constrain(l, -1.0f, 1.0f);
     rawR = constrain(rr, -1.0f, 1.0f);
     lastRawMs = millis();
+  } else if (strcmp(cmd, "toffault") == 0) {
+    if (benchMode) sensors::simulateTofFault(doc["bus"] | false);
+    else sendError("toffault needs bench mode");
   } else if (strcmp(cmd, "ping") == 0) {
     sendHello(r);
   } else if (strcmp(cmd, "poweroff") == 0) {
