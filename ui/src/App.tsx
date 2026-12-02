@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { numbersToDigits } from "./lib/thai-numbers";
 import { type AgentSettings, type DaemonCommand, loadAgentSettings, useDaemon } from "./daemon";
 import { useStcLive } from "./hooks/use-stc-live";
 import { type FaceMode, RobotFace } from "./RobotFace";
@@ -208,6 +209,7 @@ export function App() {
 /** What the agent is saying, as one or two clean lines (the latest words win). */
 function Caption({ text }: { text: string }) {
   if (!text) return <p className="caption" aria-hidden />;
+  text = numbersToDigits(text);
   const shown = text.length > 140 ? "…" + text.slice(-140).replace(/^\S*\s/, "") : text;
   return <p className="caption" aria-live="polite">{shown}</p>;
 }
