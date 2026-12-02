@@ -495,6 +495,11 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           // Stricter mic rules apply only while the agent is talking.
           agentPlayingRef.current = isPlaying;
           syncMicGate();
+          // The caption stays up until the voice has finished, then fades a moment later.
+          if (captionClearRef.current) clearTimeout(captionClearRef.current);
+          if (!isPlaying && captionNewTurnRef.current) {
+            captionClearRef.current = setTimeout(() => setCaption(""), 5000);
+          }
         }
       );
       player.setVolume(volumeRef.current);
@@ -752,8 +757,11 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           flushHeard();
           flushSaid();
           captionNewTurnRef.current = true;
+          // Text arrives ahead of the voice: clear only once playback is over (see the player).
           if (captionClearRef.current) clearTimeout(captionClearRef.current);
-          captionClearRef.current = setTimeout(() => setCaption(""), 4000);
+          if (!playerRef.current?.isPlaying) {
+            captionClearRef.current = setTimeout(() => setCaption(""), 5000);
+          }
           agentTurnActiveRef.current = false;
           dropAgentAudioRef.current = false;
           syncMicGate();

@@ -155,7 +155,7 @@ body { cursor: none; user-select: none; -webkit-font-smoothing: antialiased; }
   --level: 0;
   position: absolute; inset: 0; background: #000;
   /* Face, status capsule and caption stacked in their own rows, so they can never overlap:
-     the face takes what is left after the capsule and two lines of caption. The badge,
+     the face takes what is left after the capsule and the caption. The badge,
      tool line and end button sit in the top and bottom margins. */
   display: grid; grid-template-rows: minmax(0, 1fr) auto auto; justify-items: center; align-items: center;
   row-gap: 1.1rem; padding: 4.2rem 1.5rem 4.4rem; overflow: hidden;
@@ -286,12 +286,14 @@ body { cursor: none; user-select: none; -webkit-font-smoothing: antialiased; }
    Captions, hints
    ====================================================================== */
 .caption {
-  width: min(60rem, 88vw); height: 3.1em; margin: 0;
-  text-align: center; font-size: clamp(1.15rem, 2.6vmin, 1.6rem); line-height: 1.55;
-  color: #f3eee8; text-wrap: balance;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  /* The whole reply is shown; the face row gives up room for it. */
+  width: min(64rem, 90vw); min-height: 3.1em; max-height: 42vh; margin: 0; overflow: hidden;
+  text-align: center; font-size: clamp(1.15rem, 2.6vmin, 1.6rem); line-height: 1.5;
+  color: #f3eee8; text-wrap: pretty;
   transition: opacity 400ms;
 }
+.caption[data-size="m"] { font-size: clamp(1.1rem, 2.5vmin, 1.5rem); }
+.caption[data-size="s"] { font-size: clamp(1.05rem, 2.35vmin, 1.4rem); line-height: 1.45; }
 .caption:empty { opacity: 0; }
 
 .hint-pill {

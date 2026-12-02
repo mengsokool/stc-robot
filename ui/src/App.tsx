@@ -206,12 +206,17 @@ export function App() {
   );
 }
 
-/** What the agent is saying, as one or two clean lines (the latest words win). */
+/** Everything the agent says in this reply, in full; the next reply replaces it. */
 function Caption({ text }: { text: string }) {
   if (!text) return <p className="caption" aria-hidden />;
-  text = numbersToDigits(text);
-  const shown = text.length > 140 ? "…" + text.slice(-140).replace(/^\S*\s/, "") : text;
-  return <p className="caption" aria-live="polite">{shown}</p>;
+  const shown = numbersToDigits(text);
+  // Long replies get smaller type so the whole reply still fits under the face.
+  const size = shown.length > 260 ? "s" : shown.length > 130 ? "m" : "l";
+  return (
+    <p className="caption" data-size={size} aria-live="polite">
+      {shown}
+    </p>
+  );
 }
 
 /** Small corner indicator for whoever services the robot. */
