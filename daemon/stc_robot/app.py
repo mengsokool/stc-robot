@@ -582,6 +582,21 @@ def create_app(config: Config, local: LocalState | None = None) -> FastAPI:
             "power": power.snapshot(),
         }
 
+    @app.get("/api/robot/camera.jpg")
+    async def camera_snapshot() -> Response:
+        """The presence camera's last frame. The daemon owns the camera, so this is the only
+        way to look through it while the robot runs. Served on 127.0.0.1 like everything else."""
+        shot = await asyncio.to_thread(worker.snapshot_jpeg) if worker else None
+        if shot is None:
+            detail = (worker.error if worker else None) or "no camera frame yet"
+            return JSONResponse({"error": detail}, 503)
+        data, at = shot
+        return Response(
+            data,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store", "X-Frame-Age-Seconds": f"{time.monotonic() - at:.2f}"},
+        )
+
     @app.post("/api/debug/drive")
     async def debug_drive(request: Request) -> dict:
         """Manual driving for bring-up: {"v": m/s, "w": rad/s}. Moves for 0.5 s per call,

@@ -47,8 +47,11 @@ class PiCamera(Camera):
         self._cam.start()
 
     def read(self):
-        # Picamera2 "RGB888" is BGR byte order in memory, which is what OpenCV expects.
-        return self._cam.capture_array()
+        # On this Pi, Picamera2 "RGB888" arrives in RGB order (faces came out blue in
+        # camera.jpg), so flip to the BGR order OpenCV and the face detector expect.
+        import numpy as np
+
+        return np.ascontiguousarray(self._cam.capture_array()[:, :, ::-1])
 
     def close(self) -> None:
         self._cam.stop()
@@ -127,6 +130,21 @@ class PresenceWorker:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.error: str | None = None
+        # Last frame the detector saw, for GET /api/robot/camera.jpg (only kept in memory).
+        self._latest = None
+        self._latest_at = 0.0
+        self._latest_lock = threading.Lock()
+
+    def snapshot_jpeg(self, quality: int = 85) -> tuple[bytes, float] | None:
+        """JPEG of the last camera frame and its time.monotonic(), or None before the first frame."""
+        with self._latest_lock:
+            frame, at = self._latest, self._latest_at
+        if frame is None:
+            return None
+        import cv2
+
+        ok, data = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        return (data.tobytes(), at) if ok else None
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="presence", daemon=True)
@@ -156,6 +174,8 @@ class PresenceWorker:
                         raise RuntimeError("Camera stopped returning frames")
                 else:
                     misses = 0
+                    with self._latest_lock:
+                        self._latest, self._latest_at = frame, time.monotonic()
                     self._on_result(detector.detect(frame))
                 self._stop.wait(max(0.0, interval - (time.monotonic() - started)))
         except Exception as err:  # noqa: BLE001 - report and keep the daemon alive
