@@ -78,3 +78,14 @@ def test_manual_start_and_external_session():
     s2 = make()
     s2.on_session_started(0.0)
     assert s2.mode is Mode.CONVERSATION and s2.session_active
+
+
+def test_tap_while_the_camera_sees_nobody_is_not_cut_off():
+    s = make()
+    s.on_presence(True, 0.0)
+    s.on_presence(False, 1.0)  # out of sight long before the tap
+    assert s.on_manual_start(100.0) == [Command.START_CONVERSATION]
+    s.on_session_started(101.0)
+    assert s.tick(102.0) == []
+    assert s.tick(107.0) == []
+    assert s.tick(108.5) == [Command.END_CONVERSATION]  # still nobody 8 s in

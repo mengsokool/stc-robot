@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1200" viewBox="0 0 1920 1200">
+  <rect width="1920" height="1200" fill="#14121f"/>
+  <g opacity=".9">
+    <rect x="1180" y="120" width="560" height="560" rx="80" fill="#ff5d73" transform="rotate(12 1460 400)"/>
+    <rect x="1300" y="560" width="460" height="460" rx="70" fill="#7c5cff" transform="rotate(-8 1530 790)"/>
+  </g>
+  <g font-family="Leelawadee UI, Tahoma, sans-serif" fill="#fff">
+    <text x="140" y="330" font-size="190" font-weight="700">OPEN</text>
+    <text x="140" y="520" font-size="190" font-weight="700">HOUSE</text>
+    <text x="140" y="640" font-size="60" fill="#ff8fa0" font-weight="700">เปิดบ้านวิทยาลัย 2026</text>
+    <text x="140" y="740" font-size="46" opacity=".85">ชมแล็บหุ่นยนต์ · เวิร์กช็อป · แนะแนวการเรียน</text>
+    <text x="140" y="830" font-size="46" opacity=".85">20–21 ธันวาคม · 09:00–16:00 น.</text>
+    <text x="140" y="1040" font-size="36" opacity=".6">ตัวอย่างโปสเตอร์ประกอบเอกสาร</text>
+  </g>
+</svg>

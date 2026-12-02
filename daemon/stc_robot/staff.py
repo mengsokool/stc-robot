@@ -78,12 +78,18 @@ def health(ctx: StaffContext) -> dict:
             cliff = b.get("cliff") or []
             if not tof_ok:
                 checks.append(check("cliff", "กันตกพื้นต่างระดับ", "off", "ไม่ได้ติดตั้ง"))
-            elif 0 in tof_ok:
-                missing = "ซ้าย" if tof_ok[0] == 0 else "ขวา"
+            elif base.state.cliff_missing():
+                missing = "ซ้าย" if base.state.cliff_missing()[0] == 0 else "ขวา"
                 checks.append(check("cliff", "กันตกพื้นต่างระดับ", "fail", f"เซนเซอร์ฝั่ง{missing}ไม่ตอบ"))
             elif any(cliff):
                 checks.append(check("cliff", "กันตกพื้นต่างระดับ", "warn",
                                     "เห็นขอบพื้นอยู่ตอนนี้ ถ้าหุ่นอยู่บนพื้นเรียบ ให้ตั้งระยะพื้นใหม่"))
+            elif unused := [n for i, n in enumerate(("ซ้าย", "ขวา")) if not base.state.cliff_in_use(i)]:
+                if len(unused) == 2:
+                    checks.append(check("cliff", "กันตกพื้นต่างระดับ", "off", "ปิดไว้ทั้งสองฝั่ง"))
+                else:
+                    checks.append(check("cliff", "กันตกพื้นต่างระดับ", "warn",
+                                        f"ฝั่ง{unused[0]}ปิดไว้ กันตกฝั่งนั้นไม่ได้ อย่าเดินใกล้บันได"))
             else:
                 checks.append(check("cliff", "กันตกพื้นต่างระดับ", "ok", "เห็นพื้นทั้งสองฝั่ง"))
             us = b.get("ultrasonicMm") or []

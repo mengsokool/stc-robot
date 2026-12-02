@@ -89,8 +89,13 @@ class SimWorld:
     th: float = 0.4
     body_radius: float = 0.28
     max_accel: float = 0.4          # m/s^2, like MAX_ACCEL_MPS2 in the firmware
-    max_alpha: float = 2.2          # rad/s^2
-    stop_distance: float = 0.28     # firmware STOP_DISTANCE_MM, measured from the body front
+    soft_decel: float = 0.5         # the firmware's S-curve limits (config.h)
+    hard_decel: float = 1.2
+    max_alpha: float = 4.0          # rad/s^2
+    acc_v: float = 0.0
+    acc_w: float = 0.0
+    brake: bool = False
+    stop_distance: float = 0.20     # firmware STOP_DISTANCE_MM, measured from the body front
     watchdog: float = 0.3
     noise: float = 0.01
     rng: random.Random = field(default_factory=lambda: random.Random(7))
@@ -170,8 +175,23 @@ class SimWorld:
         return best
 
     # ------------------------------------------------------------ motion
-    def command(self, v: float, w: float) -> None:
+    def command(self, v: float, w: float, brake: bool = False) -> None:
         self.cmd_v, self.cmd_w, self.cmd_at = v, w, self.sim_time
+        self.brake = brake
+
+    @staticmethod
+    def _s_curve(cmd: float, acc: float, target: float, dt: float, up: float, down: float,
+                 jerk: float) -> tuple[float, float]:
+        """Same as sCurve() in firmware/src/drive.cpp."""
+        d = target - cmd
+        if abs(d) < 1e-4:
+            return target, 0.0
+        if acc * d < 0:
+            acc = 0.0
+        slowing = abs(target) < abs(cmd) or target * cmd < 0
+        want = math.copysign(min(down if slowing else up, math.sqrt(2 * jerk * abs(d))), d)
+        acc += max(-jerk * dt, min(jerk * dt, want - acc))
+        return (target, 0.0) if abs(acc * dt) >= abs(d) else (cmd + acc * dt, acc)
 
     def step(self, dt: float) -> None:
         self.sim_time += dt
@@ -188,11 +208,12 @@ class SimWorld:
             return
         alive = self.sim_time - self.cmd_at < self.watchdog and not self.estop
         tv, tw = (self.cmd_v, self.cmd_w) if alive else (0.0, 0.0)
-        tv = max(-0.35, min(0.35, tv))
+        tv = max(-0.60, min(0.60, tv))
+        asked, brake = tv, self.brake or not alive
         if tv > 0:  # firmware forward cap from the front sensors
             front = self.front_mm()
-            if 0 <= front <= self.stop_distance * 1000:
-                tv = 0.0
+            if front >= 0:  # firmware: full speed from SLOW_DISTANCE_MM, none at STOP_DISTANCE_MM
+                tv *= max(0.0, min(1.0, (front / 1000 - self.stop_distance) / (0.7 - self.stop_distance)))
         elif tv < 0:  # and the rear one
             rear = self.rear_mm()
             if 0 <= rear <= 250:
@@ -204,10 +225,11 @@ class SimWorld:
                 tv = 0.0
             if self.v > 0:
                 self.v = 0.0
-        step_v, step_w = self.max_accel * dt, self.max_alpha * dt
-        limit = step_v * (2.5 if abs(tv) < abs(self.v) else 1.0)  # braking is faster
-        self.v += max(-limit, min(limit, tv - self.v))
-        self.w += max(-step_w, min(step_w, tw - self.w))
+        hard = (brake or abs(tv) < 0.35 * abs(asked)) and abs(tv) < abs(self.v)
+        self.v, self.acc_v = self._s_curve(self.v, self.acc_v, tv, dt, self.max_accel,
+                                           self.hard_decel if hard else self.soft_decel, 8.0 if hard else 1.0)
+        self.w, self.acc_w = self._s_curve(self.w, self.acc_w, tw, dt, self.max_alpha,
+                                           self.max_alpha * (2 if brake else 1), 60.0 if brake else 20.0)
 
         nx = self.x + self.v * math.cos(self.th) * dt
         ny = self.y + self.v * math.sin(self.th) * dt
@@ -333,7 +355,7 @@ class SimBase(BaseLink):
         with self.runner.lock:
             cmd = msg.get("cmd")
             if cmd == "drive":
-                world.command(float(msg.get("v", 0)), float(msg.get("w", 0)))
+                world.command(float(msg.get("v", 0)), float(msg.get("w", 0)), bool(msg.get("brake")))
             elif cmd == "stop":
                 world.command(0, 0)
             elif cmd == "estop":

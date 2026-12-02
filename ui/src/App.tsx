@@ -41,6 +41,8 @@ export function App() {
     }
   }, []);
   const daemon = useDaemon(onCommand);
+  const daemonSendRef = useRef(daemon.send);
+  daemonSendRef.current = daemon.send;
   const ui = daemon.ui;
 
   const live = useStcLive({
@@ -52,6 +54,8 @@ export function App() {
     bargeIn: settings?.bargeIn,
     bargeInMinRms: settings?.bargeInMinRms,
     volume: ui?.volume ?? 1,
+    // Into the robot's conversation log (logs/ next to config.toml): what went wrong, and when.
+    onLog: (entry) => daemonSendRef.current?.({ type: "log", ...entry }),
     autoPresence: false, // the daemon's camera decides when to start
   });
   liveRef.current = live;

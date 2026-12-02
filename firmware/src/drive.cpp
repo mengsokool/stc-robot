@@ -44,6 +44,29 @@ float approach(float current, float target, float maxStep) {
   if (target < current - maxStep) return current - maxStep;
   return target;
 }
+
+// Moves `cmd` towards `target` along an S-curve: the acceleration `acc` builds up and fades
+// out at `jerk`, up to `maxUp` (speeding up) or `maxDown` (slowing down).
+void sCurve(float& cmd, float& acc, float target, float dt, float maxUp, float maxDown, float jerk) {
+  const float d = target - cmd;
+  if (fabsf(d) < 1e-4f) {
+    cmd = target;
+    acc = 0;
+    return;
+  }
+  if (acc * d < 0) acc = 0;  // the goal changed sides: don't keep going the old way
+  const bool slowing = fabsf(target) < fabsf(cmd) || target * cmd < 0;
+  // Ease off near the goal: sqrt(2 j d) is the acceleration that fades to 0 right there.
+  float want = fminf(slowing ? maxDown : maxUp, sqrtf(2 * jerk * fabsf(d)));
+  acc = approach(acc, copysignf(want, d), jerk * dt);
+  const float step = acc * dt;
+  if (fabsf(step) >= fabsf(d)) {
+    cmd = target;
+    acc = 0;
+  } else {
+    cmd += step;
+  }
+}
 }  // namespace
 
 Wheel::Wheel(int rpwm, int lpwm, int en, int encA, int encB, bool invertMotor, bool invertEncoder)
@@ -135,13 +158,14 @@ void DiffDrive::begin() {
   right_.begin();
 }
 
-void DiffDrive::setTarget(float v, float w) {
+void DiffDrive::setTarget(float v, float w, bool brake) {
+  brake_ = brake;
   targetV_ = clampf(v, -MAX_LINEAR_MPS, MAX_LINEAR_MPS);
   targetW_ = clampf(w, -MAX_ANGULAR_RPS, MAX_ANGULAR_RPS);
 }
 
 void DiffDrive::stopNow() {
-  targetV_ = targetW_ = cmdV_ = cmdW_ = 0;
+  targetV_ = targetW_ = cmdV_ = cmdW_ = accV_ = accW_ = 0;
   left_.stop();
   right_.stop();
 }
@@ -160,15 +184,16 @@ void DiffDrive::update(float dt, float forwardCap, float reverseCap, bool turnAl
   float v = targetV_ > 0 ? targetV_ * forwardCap : targetV_ * reverseCap;
   float w = turnAllowed ? targetW_ : 0.f;
 
-  // Braking (towards zero) may be faster than accelerating.
-  float accel = MAX_ACCEL_MPS2 * dt;
-  float vStep = (fabsf(v) < fabsf(cmdV_)) ? accel * 2.5f : accel;
-  cmdV_ = approach(cmdV_, v, vStep);
-  cmdW_ = approach(cmdW_, w, (MAX_ACCEL_MPS2 / (TRACK_WIDTH_M / 2)) * dt);
+  // Gentle, unless a distance sensor is holding us back or the host wants a quick stop.
+  // A distance sensor that only slows us a little does it gently too.
+  const bool hard = (brake_ || fabsf(v) < 0.35f * fabsf(targetV_)) && fabsf(v) < fabsf(cmdV_);
+  const bool away = brake_ && fabsf(v) > fabsf(cmdV_);  // backing off from an edge: at once
+  sCurve(cmdV_, accV_, v, dt, away ? HARD_DECEL_MPS2 : MAX_ACCEL_MPS2, hard ? HARD_DECEL_MPS2 : SOFT_DECEL_MPS2,
+         hard || away ? HARD_JERK_MPS3 : SOFT_JERK_MPS3);
+  sCurve(cmdW_, accW_, w, dt, MAX_ANG_ACCEL, MAX_ANG_ACCEL * (brake_ ? 2 : 1), MAX_ANG_JERK * (brake_ ? 3 : 1));
   // Hard stops: no ramp when something is at the stop distance or a wheel nears an edge.
-  if (forwardCap <= 0.f && cmdV_ > 0) cmdV_ = 0;
-  if (reverseCap <= 0.f && cmdV_ < 0) cmdV_ = 0;
-  if (!turnAllowed) cmdW_ = 0;
+  if ((forwardCap <= 0.f && cmdV_ > 0) || (reverseCap <= 0.f && cmdV_ < 0)) cmdV_ = accV_ = 0;
+  if (!turnAllowed) cmdW_ = accW_ = 0;
 
   float half = TRACK_WIDTH_M / 2;
   left_.update(cmdV_ - cmdW_ * half, dt);
@@ -176,7 +201,7 @@ void DiffDrive::update(float dt, float forwardCap, float reverseCap, bool turnAl
 }
 
 void DiffDrive::updateRaw(float dt, float leftDuty, float rightDuty, bool allowed) {
-  targetV_ = targetW_ = cmdV_ = cmdW_ = 0;
+  targetV_ = targetW_ = cmdV_ = cmdW_ = accV_ = accW_ = 0;
   left_.enable(allowed);
   right_.enable(allowed);
   left_.driveRaw(allowed ? leftDuty : 0, dt);

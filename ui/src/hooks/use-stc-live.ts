@@ -32,6 +32,8 @@ export interface UseStcLiveOptions {
   bargeIn?: BargeInMode;
   /** Mic RMS (0..1) needed to interrupt in "strict" mode; raise it if nearby voices still cut in. */
   bargeInMinRms?: number;
+  /** Receives what happens in a conversation, for the robot's conversation log. */
+  onLog?: (entry: LiveLogEntry) => void;
   /** 0..1 playback volume for the agent's voice. */
   volume?: number;
 }
@@ -53,6 +55,17 @@ function realtimeInputConfigFor(mode: BargeInMode): Record<string, unknown> | un
     };
   }
   return undefined;
+}
+
+export interface LiveLogEntry {
+  kind: "start" | "end" | "user" | "agent" | "tool" | "tool_result" | "event";
+  session: number;
+  text?: string;
+  name?: string;
+  args?: unknown;
+  model?: string;
+  ms?: number;
+  error?: string;
 }
 
 export interface LiveLogEvent {
@@ -82,6 +95,22 @@ export const TOOL_TITLES: Record<string, string> = {
   getLineConnectedStaff: "ตรวจสอบเจ้าหน้าที่ในระบบ",
 };
 
+const MAX_TOOL_OUTPUT_CHARS = 24_000;
+
+/**
+ * A lookup that returns a whole table fills the model's memory: replies get slow, then stop
+ * coming. Cut it and say so, so the model asks again for less.
+ */
+function limitToolOutput(output: any): any {
+  const text = JSON.stringify(output) ?? "";
+  if (text.length <= MAX_TOOL_OUTPUT_CHARS) return output;
+  return {
+    truncated: true,
+    note: "ข้อมูลยาวเกินไปจึงถูกตัด ให้เรียกใหม่โดยระบุเงื่อนไขให้แคบลง (เช่น แผนก) ถ้ายังไม่เห็นคำตอบ",
+    data: text.slice(0, MAX_TOOL_OUTPUT_CHARS),
+  };
+}
+
 export function useStcLive(options: UseStcLiveOptions = {}) {
   const {
     agentType = "pr",
@@ -97,7 +126,29 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
     bargeIn = "off",
     bargeInMinRms,
     volume = 1,
+    onLog,
   } = options;
+  const onLogRef = useRef(onLog);
+  onLogRef.current = onLog;
+  const sessionRef = useRef(0);
+  const heardRef = useRef("");
+  const saidRef = useRef("");
+  const logEntry = (entry: Omit<LiveLogEntry, "session">) => {
+    try {
+      onLogRef.current?.({ ...entry, session: sessionRef.current });
+    } catch {}
+  };
+  // What the visitor said is complete once the agent starts to answer (or a tool is called).
+  const flushHeard = () => {
+    const text = heardRef.current.replace(/\s+/g, " ").trim();
+    heardRef.current = "";
+    if (text) logEntry({ kind: "user", text });
+  };
+  const flushSaid = () => {
+    const text = saidRef.current.replace(/\s+/g, " ").trim();
+    saidRef.current = "";
+    if (text) logEntry({ kind: "agent", text });
+  };
   // What the agent is saying right now, for on-screen captions. Cleared a moment after
   // each reply ends so the screen goes back to just the face.
   const [caption, setCaption] = useState("");
@@ -149,7 +200,9 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
   };
   // Tool calls Gemini is still waiting on. The mic is gated like during a reply, so noise at
   // the device can't make Gemini abandon the question it is looking up.
-  const pendingToolsRef = useRef<Set<string>>(new Set());
+  const pendingToolsRef = useRef<Map<string, number>>(new Map()); // call id -> when it started
+  const lastAgentAudioRef = useRef(0);
+  const watchdogRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const thinkingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isPreloadingToolsRef = useRef<boolean>(false);
 
@@ -266,6 +319,8 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
       idleSleepTimerRef.current = null;
     }
     if (thinkingTimerRef.current) clearTimeout(thinkingTimerRef.current);
+    if (watchdogRef.current) clearInterval(watchdogRef.current);
+    watchdogRef.current = null;
     pendingToolsRef.current.clear();
 
     try {
@@ -284,6 +339,11 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
       console.warn("[useStcLive] Error disconnecting client:", e);
     }
 
+    if (clientRef.current) {
+      flushHeard();
+      flushSaid();
+      logEntry({ kind: "end" });
+    }
     recorderRef.current = null;
     playerRef.current = null;
     clientRef.current = null;
@@ -341,6 +401,9 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
       }
 
       setIsConnecting(true);
+      sessionRef.current = Date.now();
+      heardRef.current = saidRef.current = "";
+      logEntry({ kind: "start", model });
       agentTurnActiveRef.current = false;
       agentPlayingRef.current = false;
       dropAgentAudioRef.current = false;
@@ -495,6 +558,49 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           setOrbState("idle");
           resetIdleSleepTimer(35000);
           addEvent("system", "เชื่อมต่อระบบประชาสัมพันธ์สำเร็จ พร้อมรับฟัง", model);
+          // The mic is closed while the agent talks or looks something up. If the event that
+          // should reopen it never comes, the conversation would hang until it is ended by hand.
+          if (watchdogRef.current) clearInterval(watchdogRef.current);
+          watchdogRef.current = setInterval(() => {
+            if (clientRef.current !== client) return;
+            const now = Date.now();
+            let released = "";
+            if (player.releaseIfStalled(now)) {
+              agentPlayingRef.current = false;
+              released = "playback";
+            }
+            if (
+              (agentTurnActiveRef.current || dropAgentAudioRef.current) &&
+              !agentPlayingRef.current &&
+              now - lastAgentAudioRef.current > 6000
+            ) {
+              agentTurnActiveRef.current = false;
+              dropAgentAudioRef.current = false;
+              released = "turn";
+            }
+            for (const [id, startedAt] of pendingToolsRef.current) {
+              if (now - startedAt > 30000) {
+                pendingToolsRef.current.delete(id);
+                released = "tool";
+              }
+            }
+            if (released) {
+              console.warn("[useStcLive] Reopened the mic, stuck on:", released);
+              logEntry({ kind: "event", text: `mic reopened, stuck on ${released}` });
+              syncMicGate();
+              setOrbState("idle");
+            }
+            if (recorder.isStalled) {
+              console.warn("[useStcLive] Microphone stalled, reopening it");
+              logEntry({ kind: "event", text: "microphone stalled, reopening" });
+              recorder
+                .restart()
+                .then(() => {
+                  if (recorderRef.current !== recorder) recorder.stop(); // ended meanwhile
+                })
+                .catch((e) => console.error("[useStcLive] Microphone restart failed:", e));
+            }
+          }, 1000);
           try {
             // Start microphone streaming ONLY after WebSocket setup is confirmed by Google
             await recorder.start();
@@ -512,14 +618,18 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           }
         },
         onClose: () => {
-          disconnect();
+          // A session replaced by a newer one closes late: it must not end the new one.
+          if (clientRef.current === client) disconnect();
         },
         onError: (err) => {
+          if (clientRef.current !== client) return;
           console.error("[useStcLive] WebSocket error:", err);
+          logEntry({ kind: "event", error: `websocket error: ${String(err)}` });
           addEvent("error", "การเชื่อมต่อ WebSocket ขัดข้อง", String(err));
           disconnect();
         },
         onAudioData: (base64Audio) => {
+          lastAgentAudioRef.current = Date.now();
           if (dropAgentAudioRef.current) return;
           if (!agentTurnActiveRef.current) {
             agentTurnActiveRef.current = true;
@@ -527,7 +637,12 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           }
           player.playChunk(base64Audio);
         },
+        onInputTranscript: (text) => {
+          heardRef.current += text;
+        },
         onOutputTranscript: (text) => {
+          flushHeard();
+          saidRef.current += text;
           if (captionClearRef.current) clearTimeout(captionClearRef.current);
           const fresh = captionNewTurnRef.current;
           captionNewTurnRef.current = false;
@@ -541,11 +656,15 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
         },
         onToolCall: async (call) => {
           const startTime = performance.now();
-          pendingToolsRef.current.add(call.id);
+          pendingToolsRef.current.set(call.id, Date.now());
+          flushHeard();
+          flushSaid();
+          logEntry({ kind: "tool", name: call.name, args: call.args });
           syncMicGate();
           resetIdleSleepTimer(35000);
           // Answer the call, unless Gemini cancelled it or the session ended meanwhile.
           const respond = (response: Record<string, unknown>) => {
+            logEntry({ kind: "tool_result", name: call.name, ms: Math.round(performance.now() - startTime), text: JSON.stringify(response).slice(0, 1500) });
             if (clientRef.current !== client || !pendingToolsRef.current.delete(call.id)) return;
             syncMicGate();
             resetIdleSleepTimer(35000);
@@ -570,11 +689,12 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
                 args: call.args,
                 userRole: "guest",
               }),
+              signal: AbortSignal.timeout(20000),
             });
 
             const { result, error } = await execRes.json();
             const durationMs = Math.round(performance.now() - startTime);
-            const output = error ? { error } : result ?? { success: true };
+            const output = limitToolOutput(error ? { error } : result ?? { success: true });
 
             // Format Thai summary for notification
             let summaryMessage = "ประมวลผลสำเร็จ";
@@ -610,12 +730,15 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           }
         },
         onToolCallCancelled: (ids) => {
+          logEntry({ kind: "event", text: `tool call cancelled (${ids.length})` });
           ids.forEach((id) => pendingToolsRef.current.delete(id));
           syncMicGate();
           if (pendingToolsRef.current.size === 0 && !agentPlayingRef.current) setOrbState("idle");
           addEvent("system", "ยกเลิกการเรียกเครื่องมือ (ผู้ใช้พูดต่อ)");
         },
         onInterrupted: () => {
+          flushSaid();
+          logEntry({ kind: "event", text: "interrupted" });
           captionNewTurnRef.current = true;
           setCaption("");
           player.interrupt();
@@ -626,6 +749,8 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           addEvent("speech", "ผู้ใช้พูดแทรก (Barge-in detected)");
         },
         onTurnComplete: () => {
+          flushHeard();
+          flushSaid();
           captionNewTurnRef.current = true;
           if (captionClearRef.current) clearTimeout(captionClearRef.current);
           captionClearRef.current = setTimeout(() => setCaption(""), 4000);
@@ -646,6 +771,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
       client.connect();
     } catch (err: any) {
       console.error("[useStcLive] Connection error:", err);
+      logEntry({ kind: "event", error: `could not connect: ${err?.message ?? err}` });
       addEvent("error", "ไม่สามารถเชื่อมต่อระบบเสียงได้", err?.message);
       setLastError(err?.message || "ไม่สามารถเชื่อมต่อระบบเสียงได้");
       disconnect();
@@ -736,6 +862,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
       if (notificationTimerRef.current) clearTimeout(notificationTimerRef.current);
       if (idleSleepTimerRef.current) clearTimeout(idleSleepTimerRef.current);
       if (thinkingTimerRef.current) clearTimeout(thinkingTimerRef.current);
+      if (watchdogRef.current) clearInterval(watchdogRef.current);
 
       try {
         presenceDetectorRef.current?.stop();

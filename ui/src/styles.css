@@ -154,11 +154,15 @@ body { cursor: none; user-select: none; -webkit-font-smoothing: antialiased; }
 .talk {
   --level: 0;
   position: absolute; inset: 0; background: #000;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 0.5rem; overflow: hidden;
+  /* Face, status capsule and caption stacked in their own rows, so they can never overlap:
+     the face takes what is left after the capsule and two lines of caption. The badge,
+     tool line and end button sit in the top and bottom margins. */
+  display: grid; grid-template-rows: minmax(0, 1fr) auto auto; justify-items: center; align-items: center;
+  row-gap: 1.1rem; padding: 4.2rem 1.5rem 4.4rem; overflow: hidden;
   animation: talk-in 650ms var(--ease-out) both;
 }
 @keyframes talk-in { from { opacity: 0; transform: translateY(4%) scale(0.96); } }
+.talk > .face { width: auto; height: 100%; max-width: 100%; max-height: 100%; min-height: 0; }
 
 /* Warm light under the face that swells with the robot's voice. */
 .talk__glow {
@@ -282,8 +286,7 @@ body { cursor: none; user-select: none; -webkit-font-smoothing: antialiased; }
    Captions, hints
    ====================================================================== */
 .caption {
-  position: absolute; left: 50%; bottom: 5.2rem; transform: translateX(-50%);
-  width: min(60rem, 88vw); min-height: 3.1em; margin: 0;
+  width: min(60rem, 88vw); height: 3.1em; margin: 0;
   text-align: center; font-size: clamp(1.15rem, 2.6vmin, 1.6rem); line-height: 1.55;
   color: #f3eee8; text-wrap: balance;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;

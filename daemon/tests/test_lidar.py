@@ -77,3 +77,8 @@ def test_range_filter_and_offset():
     (scan,) = asm.feed(zero_packet() + packet(0, 1, [100, 155.3]) + zero_packet(), now=0)
     assert len(scan.ranges) == 1  # 100 mm is below min_range
     assert abs(abs(scan.angles[0]) - math.pi) < 0.05  # mounted backwards: sensor 0 deg = robot rear
+
+
+def test_returns_inside_min_range_are_kept_apart():
+    from stc_robot.lidar import Scan
+    assert Scan(0.0, [], []).near == []

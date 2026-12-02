@@ -19,6 +19,8 @@ void begin();
 const Ranges& poll();
 // How many times ECHO of ultrasonic i changed level since boot (0 = nothing arrives).
 uint32_t echoEdges(int i);
+// False: this cliff sensor is only reported, it never stops the robot (config.h CLIFF_USE_*).
+bool cliffInUse(int i);
 // Since boot: how often a cliff sensor stopped answering, and how often the I2C bus was freed.
 uint32_t tofLossCount();
 uint32_t busRecoveryCount();

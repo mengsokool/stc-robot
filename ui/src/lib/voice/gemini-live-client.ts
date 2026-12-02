@@ -28,6 +28,8 @@ export interface LiveClientConfig {
   onTextData?: (text: string) => void;
   /** Text of what the agent is saying, in pieces as it speaks (turns on output transcription). */
   onOutputTranscript?: (text: string) => void;
+  /** Text of what the visitor said, in pieces (turns on input transcription). */
+  onInputTranscript?: (text: string) => void;
   onToolCall?: (call: { id: string; name: string; args: Record<string, unknown> }) => void;
   /** Gemini dropped these calls (the visitor spoke over them); their results must not be sent. */
   onToolCallCancelled?: (ids: string[]) => void;
@@ -106,6 +108,9 @@ export class GeminiLiveClient {
     if (this.config.onOutputTranscript) {
       (setupMsg.setup as Record<string, unknown>).outputAudioTranscription = {};
     }
+    if (this.config.onInputTranscript) {
+      (setupMsg.setup as Record<string, unknown>).inputAudioTranscription = {};
+    }
 
     if (this.config.systemInstruction) {
       (setupMsg.setup as Record<string, unknown>).systemInstruction = {
@@ -159,6 +164,11 @@ export class GeminiLiveClient {
             this.config.onTextData?.(part.text);
           }
         }
+      }
+
+      const heard = msg.serverContent?.inputTranscription?.text;
+      if (typeof heard === "string" && heard) {
+        this.config.onInputTranscript?.(heard);
       }
 
       const spoken = msg.serverContent?.outputTranscription?.text;

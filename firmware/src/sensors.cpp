@@ -15,12 +15,13 @@ const int kXshut[3] = {PIN_TOF_XSHUT_1, PIN_TOF_XSHUT_2, PIN_TOF_XSHUT_3};
 const uint8_t kAddress[3] = {0x30, 0x31, 0x32};
 VL53L0X tof[3];
 const int kFloorMm[3] = {CLIFF_FLOOR_LEFT_MM, CLIFF_FLOOR_RIGHT_MM, CLIFF_FLOOR_3_MM};
+const bool kUseCliff[3] = {CLIFF_USE_LEFT, CLIFF_USE_RIGHT, CLIFF_USE_3};
 uint32_t tofReadAt[3] = {0, 0, 0};
 uint32_t tofFloorAt[3] = {0, 0, 0};  // last reading that looked like floor
 int tofFails[3] = {0, 0, 0};         // failed reads in a row
 uint32_t tofRetryAt = 0;
 constexpr uint32_t kTofRetryMs = 500;   // a missing sensor is tried again this often
-constexpr int kTofLostAfter = 8;        // failed reads in a row: set it up again
+constexpr int kTofLostAfter = 12;       // failed reads in a row: set it up again
 constexpr uint32_t kI2cHz = 100000;     // slow on purpose: hand-made wiring next to the motors
 uint32_t tofLosses = 0, busRecoveries = 0;
 
@@ -68,7 +69,7 @@ void markLost(int i) {
   tofLosses++;
   ranges.tofOk[i] = false;
   ranges.tof[i] = -1;
-  ranges.cliff[i] = true;
+  ranges.cliff[i] = kUseCliff[i];
   holdInReset(i);
 }
 
@@ -86,7 +87,7 @@ bool initTof(int i) {
     return false;
   }
   tof[i].setAddress(kAddress[i]);
-  tof[i].setMeasurementTimingBudget(33000);
+  tof[i].setMeasurementTimingBudget(20000);
   tof[i].startContinuous();
   tofFloorAt[i] = millis();  // grace period until the first readings arrive
   tofFails[i] = 0;
@@ -99,7 +100,7 @@ void pollTof() {
   for (int i = 0; i < 3; i++) {
     if (!ranges.tofInstalled[i]) continue;
     if (!ranges.tofOk[i]) {
-      ranges.cliff[i] = true;  // fail safe: a broken cliff sensor can't see the edge
+      ranges.cliff[i] = kUseCliff[i];  // fail safe: a broken cliff sensor can't see the edge
       ranges.tof[i] = -1;
       // Not there at boot (powered later, loose wire)? Try again now and then, one
       // sensor per attempt. The robot is stopped by the cliff flag meanwhile.
@@ -119,8 +120,8 @@ void pollTof() {
       }
       continue;
     }
-    // Continuous mode at ~33 ms; read only when a new result should be waiting.
-    if (now - tofReadAt[i] >= 35) {
+    // Continuous mode at ~20 ms; read only when a new result should be waiting.
+    if (now - tofReadAt[i] >= 24) {
       uint16_t mm = tof[i].readRangeContinuousMillimeters();
       tofReadAt[i] = now;
       // A sensor that was reset by noise (back at 0x29) does not time out: it just never
@@ -134,10 +135,12 @@ void pollTof() {
       // Up to ~2 m: a long reading is exactly what a drop looks like.
       bool valid = !failed && mm < 2000;
       ranges.tof[i] = valid ? mm : -1;
-      if (valid && mm <= kFloorMm[i] + CLIFF_MARGIN_MM) tofFloorAt[i] = now;
+      // Floor where it should be: neither a drop (further) nor a step up / low thing (closer).
+      if (valid && mm <= kFloorMm[i] + CLIFF_MARGIN_MM && mm >= kFloorMm[i] - CLIFF_STEP_UP_MM)
+        tofFloorAt[i] = now;
     }
     // Floor too far away, or no echo at all (a drop, or a black surface): stop.
-    ranges.cliff[i] = now - tofFloorAt[i] > CLIFF_MISSING_MS;
+    ranges.cliff[i] = kUseCliff[i] && now - tofFloorAt[i] > CLIFF_MISSING_MS;
   }
 }
 
@@ -235,6 +238,7 @@ const Ranges& poll() {
   return ranges;
 }
 
+bool cliffInUse(int i) { return i >= 0 && i < 3 && kUseCliff[i]; }
 uint32_t tofLossCount() { return tofLosses; }
 uint32_t busRecoveryCount() { return busRecoveries; }
 

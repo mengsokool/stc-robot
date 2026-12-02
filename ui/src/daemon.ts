@@ -66,7 +66,9 @@ type ServerMessage =
   | ({ type: "power" } & PowerState)
   | { type: "button"; action: string };
 
-export type ClientMessage = { type: "session_started" | "session_ended" | "manual_start" };
+export type ClientMessage =
+  | { type: "session_started" | "session_ended" | "manual_start" }
+  | ({ type: "log" } & Record<string, unknown>);
 
 /** Keeps a WebSocket open to the robot daemon (reconnecting) and exposes its state. */
 export function useDaemon(onCommand: (command: DaemonCommand) => void) {

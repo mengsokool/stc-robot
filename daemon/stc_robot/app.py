@@ -15,6 +15,7 @@ import dataclasses
 import json
 import logging
 import time
+from typing import Callable
 from collections import deque
 from pathlib import Path
 from contextlib import asynccontextmanager
@@ -37,6 +38,8 @@ from .media import scan_playlist
 from .engagement import EngagementSettings, EngagementTracker, Face
 from .presence import Detection, PresenceWorker
 from .remote_config import RemoteConfig
+from .convlog import ConversationLog
+from .logsync import ConversationUploader
 from .roam import Navigator, RoamSettings
 from .sim import SimBase, SimLidar, SimRunner, SimWorld
 from .state import Command, Mode, RobotState, Timing
@@ -55,6 +58,32 @@ PROXY_ROUTES: dict[str, set[str]] = {
 
 def _pick(remote, local):
     return local if remote is None else remote
+
+
+TOUCH_HOLD_SECONDS = 15.0
+FACTS_FILE = "facts.md"
+
+
+def add_local_facts(body: bytes, path: Path) -> bytes:
+    """Appends facts.md (next to config.toml) to the agent's instructions: what the college
+    has confirmed, that the agent must take as true and answer from, without guessing."""
+    try:
+        facts = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return body
+    if not facts:
+        return body
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(data, dict) or not isinstance(data.get("systemInstruction"), str):
+        return body
+    data["systemInstruction"] += (
+        "\n\n[ข้อมูลที่สถาบันยืนยันแล้ว: ใช้ตอบได้ทันทีและถือว่าถูกต้องที่สุด "
+        "ถ้าขัดกับผลของเครื่องมือให้ยึดข้อมูลนี้ เรื่องที่ไม่มีในนี้และในผลเครื่องมือ ห้ามเดา]\n" + facts
+    )
+    return json.dumps(data, ensure_ascii=False).encode("utf-8")
 
 
 class Hub:
@@ -94,6 +123,9 @@ class Hub:
             crowd_faces=p.crowd_faces,
         ))
         # Filled in by the roam loop; shown in the state snapshot and the debug view.
+        self.touched_until = 0.0
+        self.conversation_log = ConversationLog(config.base_dir / "logs")
+        self.on_conversation_end: Callable[[], None] | None = None  # e.g. upload the log now
         self.roam: dict = {"active": False, "reason": "stationary"}
         self.power = None  # PowerManager, set by create_app
         # At every boot the screen asks which mode to run (auto-picks the last one).
@@ -218,7 +250,15 @@ class Hub:
         elif kind == "session_ended":
             commands = self.state.on_session_ended(now)
         elif kind == "manual_start":
+            # A tap means "stop and listen", even if no conversation can start right now.
+            self.touched_until = now + TOUCH_HOLD_SECONDS
+            log.info("screen tapped (mode %s)", self.state.mode.value)
             commands = self.state.on_manual_start(now)
+        elif kind == "log":
+            self.conversation_log.write(message)
+            if message.get("kind") == "end" and self.on_conversation_end:
+                self.on_conversation_end()
+            return
         else:
             return
         await self._apply(commands, force_state=True)
@@ -256,6 +296,10 @@ def create_app(config: Config, local: LocalState | None = None) -> FastAPI:
     # Set by a realtime signal from STC Link: re-fetch the manifest now instead of at the next poll.
     sync_now = asyncio.Event()
     realtime = RealtimeListener(robot_api, sync_now.set) if robot_api else None
+    # The conversation log also goes to STC Link (dashboard > Logs), when the robot is paired.
+    uploader = ConversationUploader(config.base_dir / "logs", robot_api) if robot_api else None
+    if uploader:
+        hub.on_conversation_end = uploader.wake.set
 
     async def tick_loop() -> None:
         last_ui: dict | None = None
@@ -366,17 +410,21 @@ def create_app(config: Config, local: LocalState | None = None) -> FastAPI:
             return "menu" if hub.menu_open else "pause" if hub.robot_mode == "pause" else "waiting"
         if hub.robot_mode != "roam":
             return "stationary"
-        if hub.state.mode is not Mode.SIGNAGE:
-            return hub.state.mode.value  # conversation / cooldown: stand still
-        if hub.last_detection and hub.last_detection.present:
-            return "visitor"  # stop at the first sighting; the dwell timer runs while standing
+        if hub.state.mode is Mode.CONVERSATION:
+            return hub.state.mode.value
+        if time.monotonic() < hub.touched_until:
+            return "touched"  # someone tapped the screen: stay put a moment
+        # Stop only for someone who wants to talk (close, facing us, not just greeted): the
+        # dwell timer then runs while standing. Everyone else is simply driven around.
+        if hub.state.snapshot(time.monotonic())["personPresent"] and hub.state.mode is Mode.SIGNAGE:
+            return "visitor"
         if lidar is None:
             return "no_lidar"
         if base is None or not base.state.snapshot()["connected"]:
             return "no_base"
         if base.state.telemetry.get("estop"):
             return "estop"
-        if 0 in (base.state.tof_ok or []):
+        if base.state.cliff_missing():
             return "cliff_sensor"  # a cliff sensor didn't answer at boot: never roam blind
         return None
 
@@ -384,19 +432,28 @@ def create_app(config: Config, local: LocalState | None = None) -> FastAPI:
         assert base is not None
         moving = False
         resume_at = 0.0
+        last_status = None
         while True:
             await asyncio.sleep(0.1)
             now = time.monotonic()
             reason = roam_block_reason()
-            if reason in ("visitor", "conversation", "cooldown"):
+            if reason in ("visitor", "conversation"):
                 resume_at = now + config.roam.resume_seconds
             elif reason is None and now < resume_at:
                 reason = "resuming"
             if reason:
                 if moving:
-                    base.halt()
+                    # Gently for a visitor or a mode change; at once when something is wrong.
+                    if reason in ("power", "no_base", "no_lidar", "estop", "cliff_sensor"):
+                        base.halt()
+                    else:
+                        # Someone wants it (tap, talk): stop firmly. A mode change: gently.
+                        base.ease(brake=reason in ("touched", "conversation", "visitor"))
                     navigator.reset()
                     moving = False
+                if hub.roam.get("reason") != reason:
+                    log.info("roam stopped: %s", reason)
+                last_status = None
                 hub.roam = {"active": False, "reason": reason}
                 continue
             scan = lidar.latest() if lidar else None
@@ -408,10 +465,18 @@ def create_app(config: Config, local: LocalState | None = None) -> FastAPI:
                 near_m = near / 1000 + config.roam.body_radius
             rear_m = rear / 1000 if isinstance(rear, (int, float)) and rear >= 0 else None
             cliff = tuple(bool(c) for c in (snap.get("cliff") or []))
-            decision = navigator.step(scan, now, near_m, cliff=cliff, rear_m=rear_m)
-            base.set_velocity(decision.v, decision.w, hold_seconds=0.3)
+            speed, cap = snap.get("speed") or {}, snap.get("forwardCap")
+            decision = navigator.step(scan, now, near_m, cliff=cliff, rear_m=rear_m,
+                                      measured=(speed.get("v"), speed.get("w")),
+                                      forward_cap=cap if isinstance(cap, (int, float)) else 1.0)
+            base.set_velocity(decision.v, decision.w, hold_seconds=0.3, brake=decision.urgent)
             moving = True
             hub.roam = {"active": True, "reason": None, **decision.snapshot()}
+            if decision.status is not last_status:  # what it did and why, for bug reports
+                last_status = decision.status
+                log.info("roam %s v=%.2f w=%.2f tof=%s cliff=%s near=%s rear=%s lidar_min=%.2f ahead=%.2f cap=%s",
+                         decision.status.value, decision.v, decision.w, snap.get("tofMm"), snap.get("cliff"),
+                         near, rear, min(scan.ranges, default=9.9) if scan else -1, decision.free_ahead, cap)
 
     async def base_loop() -> None:
         assert base is not None
@@ -457,6 +522,8 @@ def create_app(config: Config, local: LocalState | None = None) -> FastAPI:
             tasks += [asyncio.create_task(sync_loop()), asyncio.create_task(heartbeat_loop())]
             if realtime:
                 tasks.append(asyncio.create_task(realtime.run()))
+            if uploader:
+                tasks.append(asyncio.create_task(uploader.run()))
         else:
             tasks.append(asyncio.create_task(media_loop()))
             if config.stc_link.kiosk_token:
@@ -608,8 +675,11 @@ def create_app(config: Config, local: LocalState | None = None) -> FastAPI:
         except httpx.HTTPError as err:
             log.warning("STC Link request failed: %s", err)
             return JSONResponse({"error": "Cannot reach STC Link"}, 502)
+        content = upstream.content
+        if name == "live-instructions" and upstream.status_code == 200:
+            content = add_local_facts(content, config.base_dir / FACTS_FILE)
         return Response(
-            upstream.content,
+            content,
             status_code=upstream.status_code,
             media_type=upstream.headers.get("content-type", "application/json"),
             headers={"Cache-Control": "no-store"},

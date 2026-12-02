@@ -106,7 +106,7 @@ class RoamConfig:
     # "stationary" = stay put | "roam" = wander the area while showing posters.
     # The robot's settings in STC Link's dashboard can override this.
     mode: str = "stationary"
-    max_speed: float = 0.25        # m/s
+    max_speed: float = 0.25        # m/s (0.60 at most)
     robot_width: float = 0.45      # m, widest part of the body
     body_radius: float = 0.28      # m, LiDAR centre to the furthest corner of the body
     stop_distance: float = 0.50    # m from the LiDAR centre: never drive closer than this
@@ -180,7 +180,7 @@ def load_config(path: Path | None) -> Config:
         raise ValueError(f"roam.mode must be stationary or roam (got {config.roam.mode!r})")
     if config.roam.stop_distance >= config.roam.slow_distance:
         raise ValueError("roam.stop_distance must be smaller than roam.slow_distance")
-    config.roam.max_speed = max(0.0, min(0.35, config.roam.max_speed))  # the firmware's cap
+    config.roam.max_speed = max(0.0, min(0.60, config.roam.max_speed))  # the firmware's cap
 
     # Secrets can come from the environment instead of the file.
     config.stc_link.kiosk_token = os.environ.get("STC_KIOSK_TOKEN", config.stc_link.kiosk_token).strip()

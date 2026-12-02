@@ -19,6 +19,7 @@ def make_link():
     link = BaseLink("none")
     link._serial = FakeSerial()
     link.state.connected = True
+    link.state.firmware = "test"  # it has already said hello
     return link, link._serial
 
 
@@ -64,3 +65,43 @@ def test_telemetry_snapshot_and_staleness():
     assert snap["nearestMm"] == 500 and snap["motorPower"] is True
     link.state.telemetry_at -= 5  # no telemetry for a while
     assert link.state.snapshot()["connected"] is False
+
+
+def test_cliff_sensor_out_of_use_does_not_count_as_missing():
+    from stc_robot.base import BaseLink
+    link = BaseLink("none")
+    link.handle({"t": "hello", "fw": "0.3.7", "tof": [1, 0], "cliffUse": [1, 0]})
+    assert link.state.cliff_missing() == []
+    link.handle({"t": "hello", "fw": "0.3.7", "tof": [0, 1], "cliffUse": [1, 0]})
+    assert link.state.cliff_missing() == [0]
+    link.handle({"t": "hello", "fw": "0.3.6", "tof": [1, 0]})  # older firmware uses them all
+    assert link.state.cliff_missing() == [1]
+
+
+def test_asks_again_until_the_board_says_hello():
+    from stc_robot.base import BaseLink
+    link, sent = BaseLink("none"), []
+    link.send = lambda m: sent.append(m) or True
+    link.state.connected = True
+    link.tick()
+    link.tick()  # right away again: not yet
+    assert sent == [{"cmd": "ping"}]
+    link._pinged_at = 0.0
+    link.tick()
+    assert len(sent) == 2
+    link.handle({"t": "hello", "fw": "0.3.7", "tof": [1, 1], "cliffUse": [1, 0]})
+    link._pinged_at = 0.0
+    link.tick()
+    assert len(sent) == 2
+
+
+def test_silent_board_is_reset_but_not_while_powering_off():
+    link, ser = make_link()
+    link._heard_at = 100.0
+    assert not link._reset_if_silent(105.0)      # not silent for long enough
+    assert link._reset_if_silent(106.5)
+    assert (ser.dtr, ser.rts) == (False, False)  # released: it runs its program
+    assert not link._reset_if_silent(110.0)      # give it time to come back
+    assert link._reset_if_silent(127.0)
+    link.poweroff()
+    assert not link._reset_if_silent(500.0)

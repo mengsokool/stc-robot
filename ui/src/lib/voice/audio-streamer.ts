@@ -40,6 +40,7 @@ export class AudioRecorder {
   private onSpeechStart?: () => void;
   private onSpeechEnd?: () => void;
   private onDuckingStats?: (stats: { rms: number; gain: number; isSpeech: boolean }) => void;
+  private lastFrameAt = 0;
   private currentGain = 1.0;
   private lastSpeechTime = 0;
   private trailingSilenceFrames = 10;
@@ -141,7 +142,9 @@ export class AudioRecorder {
     vocalFilter.connect(this.processor);
     this.processor.connect(this.audioContext.destination);
 
+    this.lastFrameAt = Date.now();
     this.processor.onaudioprocess = (e) => {
+      this.lastFrameAt = Date.now();
       if (this.isMuted) {
         return;
       }
@@ -338,6 +341,17 @@ export class AudioRecorder {
     };
   }
 
+  /** No sound is arriving any more (USB mic dropped out, audio context stopped by the system). */
+  get isStalled() {
+    return this.processor !== null && Date.now() - this.lastFrameAt > 3000;
+  }
+
+  /** Opens the microphone again after it stalled. */
+  async restart() {
+    this.stop();
+    await this.start();
+  }
+
   stop() {
     this.processor?.disconnect();
     this.analyser?.disconnect();
@@ -361,6 +375,7 @@ export class AudioStreamPlayer {
   private masterGain: GainNode | null = null;
   private volume = 1.0;
   private scheduledTime = 0;
+  private expectedEndAt = 0; // wall clock (ms) when everything queued should have played
   public isPlaying = false;
   private activeSources: Set<AudioBufferSourceNode> = new Set();
   private onVolumeChange?: (vol: number) => void;
@@ -441,6 +456,7 @@ export class AudioStreamPlayer {
       this.onPlaybackChange?.(true);
     }
     this.scheduledTime += audioBuffer.duration;
+    this.expectedEndAt = Math.max(this.expectedEndAt, Date.now()) + audioBuffer.duration * 1000;
 
     source.onended = () => {
       this.activeSources.delete(source);
@@ -451,6 +467,27 @@ export class AudioStreamPlayer {
         this.onVolumeChange?.(0);
       }
     };
+  }
+
+  /**
+   * Playback that should have ended but never reported it: the audio device or context
+   * stopped under us, so `onended` does not fire. Marks it ended and wakes the context.
+   */
+  releaseIfStalled(now = Date.now()): boolean {
+    if (!this.isPlaying || now < this.expectedEndAt + 1500) return false;
+    for (const src of this.activeSources) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {}
+    }
+    this.activeSources.clear();
+    this.scheduledTime = 0;
+    this.isPlaying = false;
+    if (this.audioContext?.state !== "running") void this.audioContext?.resume();
+    this.onPlaybackChange?.(false);
+    this.onVolumeChange?.(0);
+    return true;
   }
 
   resetTurn() {

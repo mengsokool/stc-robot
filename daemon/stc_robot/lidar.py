@@ -49,6 +49,9 @@ class Scan:
     t: float
     angles: list[float]
     ranges: list[float]
+    # Angles of returns closer than min_range: the robot's own body, or something covering the
+    # sensor. They are not obstacles, but the LiDAR sees nothing behind them.
+    near: list[float] = field(default_factory=list)
 
     def points(self) -> list[tuple[float, float]]:
         return [(r * math.cos(a), r * math.sin(a)) for a, r in zip(self.angles, self.ranges)]
@@ -102,6 +105,7 @@ class ScanAssembler:
         self._buf = bytearray()
         self._angles: list[float] = []
         self._ranges: list[float] = []
+        self._near: list[float] = []
         self.bad_packets = 0
         self.packets = 0
 
@@ -136,14 +140,17 @@ class ScanAssembler:
             zero, samples = decode_packet(packet)
             if zero:
                 if len(self._ranges) >= self.min_points:
-                    scans.append(Scan(now, self._angles, self._ranges))
-                self._angles, self._ranges = [], []
+                    scans.append(Scan(now, self._angles, self._ranges, self._near))
+                self._angles, self._ranges, self._near = [], [], []
             for angle_deg, dist_mm in samples:
                 r = dist_mm / 1000.0
-                if not (self.min_range <= r <= self.max_range):
+                if not 0 < r <= self.max_range:
                     continue
                 a = self.sign * math.radians(angle_deg) + self.angle_offset
                 a = math.atan2(math.sin(a), math.cos(a))  # wrap to -pi..pi
+                if r < self.min_range:
+                    self._near.append(a)
+                    continue
                 self._angles.append(a)
                 self._ranges.append(r)
 

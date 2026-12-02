@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1600" viewBox="0 0 1200 1600">
+  <rect width="1200" height="1600" fill="#0e5e4b"/>
+  <circle cx="600" cy="560" r="300" fill="#f5c64a"/>
+  <text x="600" y="640" font-size="260" text-anchor="middle" font-family="Leelawadee UI, Tahoma, sans-serif" font-weight="700" fill="#0e5e4b">ทุน</text>
+  <g font-family="Leelawadee UI, Tahoma, sans-serif" fill="#fff" text-anchor="middle">
+    <text x="600" y="1030" font-size="96" font-weight="700">ทุนเรียนดี</text>
+    <text x="600" y="1130" font-size="54" opacity=".9">สำหรับนักศึกษาใหม่ 50 ทุน</text>
+    <text x="600" y="1230" font-size="44" opacity=".8">สอบถามได้ที่งานแนะแนว</text>
+    <text x="600" y="1500" font-size="34" opacity=".6">ตัวอย่างโปสเตอร์ประกอบเอกสาร</text>
+  </g>
+</svg>

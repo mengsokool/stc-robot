@@ -177,7 +177,9 @@ class RobotState:
                 gone = (
                     not self.person_present
                     and self.absent_since is not None
-                    and now - self.absent_since >= t.absent_seconds
+                    # Count from the start of the conversation at the earliest: someone who
+                    # taps the screen may have been out of the camera's sight for long.
+                    and now - max(self.absent_since, self.mode_since) >= t.absent_seconds
                 )
                 too_long = now - self.mode_since >= t.max_session_seconds
                 if gone or too_long:

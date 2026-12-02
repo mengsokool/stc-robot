@@ -11,6 +11,7 @@
 //
 // Protocol: one JSON object per line over USB CDC.
 //   host -> robot  {"cmd":"drive","v":0.2,"w":0.0}   m/s, rad/s; resend at >= 5 Hz
+//                                                     ("brake":true = slow down hard, not gently)
 //                  {"cmd":"stop"}
 //                  {"cmd":"estop","on":true}          latched until {"cmd":"estop","on":false}
 //                  {"cmd":"ping"}                     -> hello
@@ -33,7 +34,7 @@
 #include "power.h"
 #include "sensors.h"
 
-static const char* kFirmwareVersion = "0.3.6";
+static const char* kFirmwareVersion = "0.3.10";
 
 Wheel leftWheel(PIN_L_RPWM, PIN_L_LPWM, PIN_L_EN, PIN_L_ENC_A, PIN_L_ENC_B,
                 LEFT_MOTOR_INVERT, LEFT_ENCODER_INVERT);
@@ -100,6 +101,9 @@ static void sendHello(const Ranges& r) {
   JsonArray tof = doc["tof"].to<JsonArray>();
   for (int i = 0; i < 3; i++)
     if (r.tofInstalled[i]) tof.add(r.tofOk[i] ? 1 : 0);
+  JsonArray use = doc["cliffUse"].to<JsonArray>();  // 0 = reported only, never stops the robot
+  for (int i = 0; i < 3; i++)
+    if (r.tofInstalled[i]) use.add(sensors::cliffInUse(i) ? 1 : 0);
   // Every address that answers on I2C (wiring check). Expect 0x30, 0x31 for the cliff
   // sensors; 0x29 = a sensor that never got re-addressed; empty = no power / SDA-SCL.
   JsonArray i2c = doc["i2c"].to<JsonArray>();
@@ -181,7 +185,7 @@ static void handleLine(const char* line, const Ranges& r) {
       sendError("bad drive values");
       return;
     }
-    drive.setTarget(v, w);
+    drive.setTarget(v, w, doc["brake"] | false);
     lastDriveMs = millis();
   } else if (strcmp(cmd, "stop") == 0) {
     drive.stopNow();
@@ -298,7 +302,7 @@ void loop() {
     if (raw) {
       drive.updateRaw(dt, rawL, rawR, motorsOn);
     } else {
-      if (!driving) drive.setTarget(0, 0);  // watchdog: no fresh command -> stop
+      if (!driving) drive.setTarget(0, 0, true);  // watchdog: no fresh command -> stop
       if (benchMode) drive.update(dt, 1.f, 1.f, true, motorsOn);
       else drive.update(dt, forwardCap(r), reverseCap(r), !cliff, motorsOn);
     }

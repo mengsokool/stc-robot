@@ -93,7 +93,7 @@ max_range_m = 8.0
 # stationary = stay in one place | roam = wander the area while showing posters, stop when
 # a visitor is seen and talk standing still. STC Link's robot settings can override this.
 mode = "stationary"
-max_speed = 0.25            # m/s (the firmware caps it at 0.35 anyway)
+max_speed = 0.25            # m/s (the firmware caps it at 0.60 anyway)
 robot_width = 0.45          # m, widest part of the body
 body_radius = 0.28          # m, LiDAR centre to the furthest corner of the body
 stop_distance = 0.50        # m from the LiDAR centre: never drives closer than this

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import logging.handlers
 from pathlib import Path
 
 import uvicorn
@@ -22,6 +23,13 @@ def main() -> None:
     # httpx logs every request at INFO; the manifest poll and heartbeat would flood the journal.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     config = load_config(args.config)
+    # The journal on the Pi is lost at every reboot: keep our own log too, for bug reports.
+    log_dir = config.base_dir / "logs"
+    log_dir.mkdir(exist_ok=True)
+    file_log = logging.handlers.TimedRotatingFileHandler(log_dir / "daemon.log", when="midnight", backupCount=14,
+                                                         encoding="utf-8")
+    file_log.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.getLogger().addHandler(file_log)
     # Screen-side settings live next to config.toml (mode, PIN, paired token...).
     local = LocalState.load(config.base_dir / "robot-local.json")
     if not (config.base_dir / "robot-local.json").exists():

@@ -10,3 +10,5 @@ media/
 dist-demo/
 robot-local.json
 robot-local.tmp
+logs/
+facts.md

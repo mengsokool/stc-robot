@@ -97,16 +97,23 @@
 #define ENCODER_TICKS_PER_REV 1320   // encoder counts per WHEEL turn (motor CPR x gear ratio x 4 for full quad)
 
 // ---- Limits -------------------------------------------------------------------
-#define MAX_LINEAR_MPS       0.35f   // indoor PR robot: walking pace or slower
-#define MAX_ANGULAR_RPS      1.20f
-#define MAX_ACCEL_MPS2       0.40f   // ramp so a tall robot doesn't rock or tip
+#define MAX_LINEAR_MPS       0.60f   // half a walking pace; what the sensors can still stop in time
+#define MAX_ANGULAR_RPS      1.80f
+// Speed changes follow an S-curve (limited jerk), so a tall robot starts and stops gently.
+#define MAX_ACCEL_MPS2       0.40f   // speeding up
+#define SOFT_DECEL_MPS2      0.50f   // ordinary slowing down and stopping
+#define SOFT_JERK_MPS3       1.00f
+#define HARD_DECEL_MPS2      1.20f   // something is close, "brake", or the host went silent
+#define HARD_JERK_MPS3       8.00f
+#define MAX_ANG_ACCEL        4.00f   // rad/s^2
+#define MAX_ANG_JERK         20.0f   // rad/s^3
 #define PWM_FREQ_HZ          20000   // above hearing range
 #define PWM_BITS             10
 #define PWM_MIN_DUTY         0.13f   // below this the gear motors don't start (measured 2026-11-30, wheels lifted)
 
 // ---- Safety distances (mm) ------------------------------------------------------
 // Front ultrasonic (upper body): forward motion is refused closer than STOP, slowed below SLOW.
-#define STOP_DISTANCE_MM     280
+#define STOP_DISTANCE_MM     200
 #define SLOW_DISTANCE_MM     700
 // Rear ultrasonic: the same for reversing.
 #define REAR_STOP_DISTANCE_MM 250
@@ -120,8 +127,15 @@
 #define CLIFF_FLOOR_LEFT_MM  113
 #define CLIFF_FLOOR_RIGHT_MM 184
 #define CLIFF_FLOOR_3_MM     80
-#define CLIFF_MARGIN_MM      40      // tolerates rugs, thresholds and floor tiles
-#define CLIFF_MISSING_MS     120
+// 0 = the sensor is read and reported but never stops the robot (don't trust it yet).
+// 2026-11-30: the right one reads ~178 mm where 80 mm was measured, so it may not be
+// looking at the floor. THERE IS NO EDGE PROTECTION ON A SIDE THAT IS 0: no stairs or steps.
+#define CLIFF_USE_LEFT       1
+#define CLIFF_USE_RIGHT      0
+#define CLIFF_USE_3          1
+#define CLIFF_MARGIN_MM      25      // a step down deeper than this is an edge (readings: +-5 mm)
+#define CLIFF_STEP_UP_MM     25      // the floor this much CLOSER = a step up or a low obstacle: stop too
+#define CLIFF_MISSING_MS     60      // two bad readings in a row
 #define HOST_TIMEOUT_MS      300     // no drive command for this long -> stop (host crashed/unplugged)
 
 // ---- Speed controller (per wheel, on wheel speed in m/s) -------------------------

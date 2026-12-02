@@ -33,7 +33,8 @@ class DiffDrive {
  public:
   DiffDrive(Wheel& left, Wheel& right) : left_(left), right_(right) {}
   void begin();
-  void setTarget(float v, float w);  // m/s, rad/s (clamped to limits)
+  // m/s, rad/s (clamped to limits). brake: slow down hard instead of gently.
+  void setTarget(float v, float w, bool brake = false);
   // forwardCap / reverseCap: 0..1 speed multipliers from the front / rear sensors.
   // turnAllowed = false (cliff under a wheel): no rotation, only straight reversing.
   void update(float dt, float forwardCap, float reverseCap, bool turnAllowed, bool allowed);
@@ -50,4 +51,6 @@ class DiffDrive {
   Wheel& right_;
   float targetV_ = 0, targetW_ = 0;  // requested by the host
   float cmdV_ = 0, cmdW_ = 0;        // after ramping and safety
+  float accV_ = 0, accW_ = 0;        // how fast cmdV_ / cmdW_ are changing now
+  bool brake_ = false;
 };
