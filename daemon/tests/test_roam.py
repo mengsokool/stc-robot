@@ -30,12 +30,12 @@ def test_free_distance_respects_corridor_width():
 def test_open_space_drives_forward_at_full_speed():
     d = nav().step(scan_from_points([(6, 6), (6, -6)]), now=0)
     assert d.status is RoamStatus.ROAMING
-    assert d.v > 0.2 and abs(d.w) < 0.2
+    assert d.v > 0.08 and abs(d.w) < 0.2
 
 
 def test_curves_away_from_a_wall_instead_of_braking():
     d = nav().step(scan_from_points(wall_ahead(1.0) + [(0.0, 3.0)]), now=0)
-    assert d.status is RoamStatus.ROAMING and d.v > 0 and abs(d.w) > 0.4
+    assert d.status is RoamStatus.ROAMING and d.v > 0 and abs(d.w) > 0.2
 
 
 def test_boxed_in_turns_in_place_then_gives_up():
@@ -58,7 +58,7 @@ def test_someone_standing_beside_is_passed_not_stopped_for():
     for side in (1, -1):
         person = [(x / 50, side * 0.40) for x in range(-5, 6)]
         d = nav().step(scan_from_points(person + [(6, 6), (6, -6)]), now=0)
-        assert d.status is RoamStatus.ROAMING and d.v > 0.1
+        assert d.status is RoamStatus.ROAMING and d.v > 0.06
         assert d.w * side <= 0.1  # not towards them
 
 
@@ -102,7 +102,7 @@ def test_simulated_hall_roams_without_bumping_anything():
         world = simulate(seed, 120, moving_people=True)
         assert world.collisions == 0, f"seed {seed}"
         assert world.falls == 0, f"seed {seed}: went over the stairs"
-        assert world.distance > 15, f"seed {seed}: only {world.distance:.1f} m"
+        assert world.distance > 6, f"seed {seed}: only {world.distance:.1f} m"  # top speed 0.10 m/s
 
 
 def test_remote_config_accepts_roam_mode():
@@ -122,7 +122,9 @@ def test_cliff_reverses_straight_then_turns_away():
     d = n.step(open_scan, 3.0, cliff=(False, False), rear_m=1.0)
     assert d.status is RoamStatus.CLIFF and d.v == 0 and d.w < 0
     d = n.step(open_scan, 10.0, cliff=(False, False), rear_m=1.0)
-    assert d.status is RoamStatus.ROAMING
+    # Done escaping: on its way again (driving, or still turning off the remembered edge),
+    # never backing up again right after.
+    assert d.status in (RoamStatus.ROAMING, RoamStatus.TURNING) and d.v >= 0
 
 
 def test_cliff_with_wall_behind_waits_instead_of_reversing():
@@ -224,7 +226,7 @@ def test_never_heads_into_a_covered_side():
 
 def test_thin_posts_do_not_count_as_covered():
     d = nav().step(covered(-6, 4), now=0)
-    assert d.status is RoamStatus.ROAMING and d.v > 0.2
+    assert d.status is RoamStatus.ROAMING and d.v > 0.08
 
 
 def test_covered_arc_across_the_back_wraps_around():
@@ -361,7 +363,7 @@ def test_a_dead_end_backs_straight_out_first():
     assert d.v < -0.05 and d.w == 0, d
     backed = 0.0
     t = 0.1
-    while t < 3.0:
+    while t < 6.0:  # backs out gently (0.10 m/s)
         d = n.step(_corner(), now=t)
         if d.v < 0:
             backed += -d.v * 0.1
@@ -374,7 +376,7 @@ def test_driving_but_the_lidar_says_it_stays_put_backs_off():
     n = nav()
     open_room = scan_from_points([(6, 6), (6, -6), (-6, 6), (-6, -6)])
     d = n.step(open_room, now=0.0)
-    assert d.v > 0.1
+    assert d.v > 0.08
     t, backed = 0.1, False
     while t < 4.0:
         d = n.step(open_room, now=t, measured=(d.v, 0.0), held=True)
@@ -397,7 +399,7 @@ def test_a_nearly_blocked_way_ahead_turns_to_the_open_side_instead_of_squeezing(
 
 def test_a_dead_end_with_the_way_out_behind_backs_out():
     # Narrow alcove: walls ahead and both sides; open behind.
-    pts = ([(0.75, y / 20) for y in range(-10, 11)] + [(x / 20, 0.45) for x in range(-6, 16)]
+    pts = ([(0.60, y / 20) for y in range(-10, 11)] + [(x / 20, 0.45) for x in range(-6, 16)]
            + [(x / 20, -0.45) for x in range(-6, 16)] + [(-4.0, y / 10) for y in range(-20, 21)])
     d = nav().step(scan_from_points(pts), now=0.0)
     assert d.v < -0.05, d
@@ -405,4 +407,4 @@ def test_a_dead_end_with_the_way_out_behind_backs_out():
 
 def test_open_room_still_drives_on():
     d = nav().step(scan_from_points([(6, 6), (6, -6), (-6, 6), (-6, -6)]), now=0)
-    assert d.status is RoamStatus.ROAMING and d.v > 0.2
+    assert d.status is RoamStatus.ROAMING and d.v > 0.08

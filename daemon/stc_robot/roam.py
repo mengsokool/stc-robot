@@ -415,6 +415,7 @@ class Navigator:
             if self._escape != "forward":
                 self._escape = "forward"
                 self._escape_status = RoamStatus.CLIFF
+                self._backed_at = now  # it just backed away from an edge: no dead-end back-out on top
                 self._escape_turn_deg = s.cliff_turn_deg
                 self._escape_until = now + s.cliff_back_m / s.cliff_back_speed
                 self._escape_dir = self.rng.choice((-1.0, 1.0))
@@ -438,6 +439,7 @@ class Navigator:
                 self._escape = "back"
                 self._escape_speed = 0.0
                 self._escape_status = RoamStatus.CLIFF
+                self._backed_at = now
                 self._escape_turn_deg = s.cliff_turn_deg
                 self._escape_until = now + s.cliff_back_m / s.cliff_back_speed
                 # Two sensors ahead (index 0 = left wheel, 1 = right wheel): turn away from the
@@ -462,6 +464,8 @@ class Navigator:
             if now < self._escape_until:
                 return Decision(0.0, self._escape_dir * s.turn_in_place, self._escape_status)
             self._escape = None
+            if self._escape_status is RoamStatus.CLIFF:
+                self._backed_at = now  # just backed off an edge: no dead-end back-out right after
             self._wander = 0.0
             self._wander_until = now + self.rng.uniform(s.wander_min_seconds, s.wander_max_seconds)
         return None
