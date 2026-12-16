@@ -49,6 +49,7 @@ class Timing:
     session_start_timeout_seconds: float = 20.0
     max_session_seconds: float = 300.0
     max_greetings_per_hour: int = 30
+    end_ack_seconds: float = 15.0  # the screen must confirm an ended conversation within this
 
 
 @dataclass
@@ -65,6 +66,7 @@ class RobotState:
     mode_since: float = 0.0
     session_active: bool = False
     end_requested: bool = False
+    end_requested_at: float = 0.0
     # After a conversation, the same visitor must step away before we greet again.
     require_absence: bool = False
     last_talked_track: int | None = None
@@ -149,6 +151,13 @@ class RobotState:
             self.last_talked_track = self.engaged_track
         return []
 
+    def on_screen_gone(self, now: float) -> list[Command]:
+        """The screen disconnected (page reloaded, browser restarted): whatever conversation it
+        held is over, and the page that comes back starts with none."""
+        if self.mode is Mode.CONVERSATION:
+            return self.on_session_ended(now)
+        return []
+
     # --- time -----------------------------------------------------------------
 
     def tick(self, now: float) -> list[Command]:
@@ -173,6 +182,11 @@ class RobotState:
                 self.require_absence = self.person_present
                 self.last_talked_track = self.engaged_track
                 return [Command.END_CONVERSATION]
+            # Asked the screen to end, but it never said it did (the page was reloaded or
+            # crashed mid-conversation): don't wait forever, or a tap can never start a new one.
+            if self.end_requested and now - self.end_requested_at >= t.end_ack_seconds:
+                self._enter(Mode.COOLDOWN, now)
+                return []
             if self.session_active and not self.end_requested:
                 gone = (
                     not self.person_present
@@ -184,6 +198,7 @@ class RobotState:
                 too_long = now - self.mode_since >= t.max_session_seconds
                 if gone or too_long:
                     self.end_requested = True
+                    self.end_requested_at = now
                     return [Command.END_CONVERSATION]
             return []
 

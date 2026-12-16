@@ -135,6 +135,12 @@ class PresenceWorker:
         self._latest_at = 0.0
         self._latest_lock = threading.Lock()
 
+    def latest_frame(self) -> tuple[object, float] | None:
+        """The last camera frame (BGR array, not to be modified) and its time.monotonic()."""
+        with self._latest_lock:
+            frame, at = self._latest, self._latest_at
+        return None if frame is None else (frame, at)
+
     def snapshot_jpeg(self, quality: int = 85) -> tuple[bytes, float] | None:
         """JPEG of the last camera frame and its time.monotonic(), or None before the first frame."""
         with self._latest_lock:

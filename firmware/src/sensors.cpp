@@ -14,8 +14,10 @@ const int kXshut[3] = {PIN_TOF_XSHUT_1, PIN_TOF_XSHUT_2, PIN_TOF_XSHUT_3};
 // All VL53L0X boot at 0x29; give each its own address while the others are held in reset.
 const uint8_t kAddress[3] = {0x30, 0x31, 0x32};
 VL53L0X tof[3];
-const int kFloorMm[3] = {CLIFF_FLOOR_LEFT_MM, CLIFF_FLOOR_RIGHT_MM, CLIFF_FLOOR_3_MM};
-const bool kUseCliff[3] = {CLIFF_USE_LEFT, CLIFF_USE_RIGHT, CLIFF_USE_3};
+const int kFloorMm[3] = {CLIFF_FLOOR_1_MM, CLIFF_FLOOR_2_MM, CLIFF_FLOOR_3_MM};
+const bool kUseCliff[3] = {CLIFF_USE_1, CLIFF_USE_2, CLIFF_USE_3};
+const int kCliffSide[3] = {CLIFF_SIDE_1, CLIFF_SIDE_2, CLIFF_SIDE_3};
+const int kCliffCos[3] = {CLIFF_COS_1, CLIFF_COS_2, CLIFF_COS_3};  // x100
 uint32_t tofReadAt[3] = {0, 0, 0};
 uint32_t tofFloorAt[3] = {0, 0, 0};  // last reading that looked like floor
 int tofFails[3] = {0, 0, 0};         // failed reads in a row
@@ -136,8 +138,19 @@ void pollTof() {
       bool valid = !failed && mm < 2000;
       ranges.tof[i] = valid ? mm : -1;
       // Floor where it should be: neither a drop (further) nor a step up / low thing (closer).
-      if (valid && mm <= kFloorMm[i] + CLIFF_MARGIN_MM && mm >= kFloorMm[i] - CLIFF_STEP_UP_MM)
-        tofFloorAt[i] = now;
+      // The change along a tilted beam is longer than the height change: scale it by cos.
+      if (valid) {
+        const int height = ((int)mm - kFloorMm[i]) * kCliffCos[i] / 100;  // + = floor lower
+        const int drop = ranges.cliff[i] ? CLIFF_RELEASE_MM : CLIFF_DROP_MM;
+        const int up = ranges.cliff[i] ? CLIFF_RELEASE_MM : CLIFF_STEP_UP_MM;
+        ranges.tofHeight[i] = -height;  // telemetry: + = higher than the floor
+        if (height <= drop && height >= -up) tofFloorAt[i] = now;
+        // Far past the limit (a real drop, a stair): at once. Just past it counts like a missing
+        // reading: it has to last CLIFF_MISSING_MS (2-3 readings). On rough concrete, with the
+        // frame rocking, single readings 15-30 mm off came 10-15 times a minute and each one cut
+        // the motors (stopNow): a jerky stop-go while roaming. Waiting costs ~1.5 cm at 0.25 m/s.
+        else if (height > 2 * drop || height < -2 * up) tofFloorAt[i] = now - CLIFF_MISSING_MS - 1;
+      }
     }
     // Floor too far away, or no echo at all (a drop, or a black surface): stop.
     ranges.cliff[i] = kUseCliff[i] && now - tofFloorAt[i] > CLIFF_MISSING_MS;
@@ -206,6 +219,18 @@ void pollSonar() {
 }
 }  // namespace
 
+bool Ranges::frontCliff() const {
+  for (int i = 0; i < 3; i++)
+    if (cliff[i] && kCliffSide[i] > 0) return true;
+  return false;
+}
+
+bool Ranges::rearCliff() const {
+  for (int i = 0; i < 3; i++)
+    if (cliff[i] && kCliffSide[i] < 0) return true;
+  return false;
+}
+
 namespace sensors {
 void begin() {
   startBus();
@@ -239,6 +264,7 @@ const Ranges& poll() {
 }
 
 bool cliffInUse(int i) { return i >= 0 && i < 3 && kUseCliff[i]; }
+int cliffSide(int i) { return i >= 0 && i < 3 ? kCliffSide[i] : 1; }
 uint32_t tofLossCount() { return tofLosses; }
 uint32_t busRecoveryCount() { return busRecoveries; }
 

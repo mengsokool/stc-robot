@@ -29,7 +29,8 @@ from typing import Callable
 log = logging.getLogger(__name__)
 
 ESPRESSIF_USB_VID = 0x303A  # ESP32-S3 native USB
-DRIVE_RESEND_SECONDS = 0.1  # firmware stops after 300 ms without a drive command
+DRIVE_RESEND_SECONDS = 0.05  # firmware stops after 300 ms without a drive command
+SLOW_SEND_SECONDS = 0.2      # log a gap between drive commands this long (the firmware brakes at 0.3)
 TELEMETRY_STALE_SECONDS = 1.0
 PING_RETRY_SECONDS = 2.0
 SILENT_RESET_SECONDS = 6.0    # port open but nothing arrives: reset the board
@@ -67,6 +68,7 @@ class BaseState:
     firmware: str | None = None
     tof_ok: list[int] = field(default_factory=list)
     cliff_use: list[int] = field(default_factory=list)  # 0 = reported only (firmware CLIFF_USE_*)
+    cliff_side: list[int] = field(default_factory=list)  # 1 ahead of the wheels, -1 behind (fw 0.3.11+)
     halt_pin: bool | None = None   # Pi "halted" signal wired to the ESP32
     power_button: bool | None = None
     telemetry: dict = field(default_factory=dict)
@@ -94,6 +96,7 @@ class BaseState:
             "rearMm": t.get("rear"),        # rear ultrasonic
             "cliff": t.get("cliff"),        # per cliff sensor: 1 = edge / step down (or broken)
             "tofMm": t.get("tof"),          # cliff sensors: distance to the floor
+            "tofHeightMm": t.get("tofH"),   # floor under each cliff sensor vs flat floor (+ higher)
             "ultrasonicMm": t.get("us"),
             "forwardCap": t.get("cap"),     # 0..1: how much the front ultrasonic slows us down
             "speed": {"v": t.get("v"), "w": t.get("w")},
@@ -117,6 +120,10 @@ class BaseLink:
         self._write_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._sender: threading.Thread | None = None
+        self._tick_lock = threading.Lock()
+        self._sent_at = 0.0           # last drive command written
+        self.slow_sends = 0           # gaps > SLOW_SEND_SECONDS while moving, since start
         self._target = (0.0, 0.0)
         self._target_until = 0.0
         self._brake = False
@@ -133,6 +140,19 @@ class BaseLink:
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="base-link", daemon=True)
         self._thread.start()
+        # Drive commands go out from their own thread: on the event loop, any busy moment
+        # (camera, LiDAR, web) delayed them past the firmware's 300 ms watchdog, which then
+        # braked hard: a stop-go every few seconds while driving (2026-12-15).
+        self._sender = threading.Thread(target=self._send_loop, name="base-drive", daemon=True)
+        self._sender.start()
+
+    def _send_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.tick()
+            except Exception as err:  # noqa: BLE001 - never let the sender die
+                log.warning("drive sender: %s", err)
+            self._stop.wait(DRIVE_RESEND_SECONDS)
 
     def stop(self) -> None:
         self._stop.set()
@@ -176,7 +196,11 @@ class BaseLink:
         return self.send({"cmd": "poweroff"})
 
     def tick(self) -> None:
-        """Call at ~10 Hz from the event loop: resends the drive command while moving."""
+        """Resends the drive command while moving (the sender thread calls it at 20 Hz)."""
+        with self._tick_lock:
+            self._tick()
+
+    def _tick(self) -> None:
         now = time.monotonic()
         held = now < self._target_until
         moving = held and self._target != (0.0, 0.0)
@@ -185,7 +209,15 @@ class BaseLink:
             msg = {"cmd": "drive", "v": round(v, 3), "w": round(w, 3)}
             if self._brake:
                 msg["brake"] = True
+            if self._last_sent_moving and now - self._sent_at > SLOW_SEND_SECONDS:
+                self.slow_sends += 1
+                log.warning("drive command %.0f ms after the last one", (now - self._sent_at) * 1000)
+            t0 = time.monotonic()
             self.send(msg)
+            took = time.monotonic() - t0
+            if took > 0.05:
+                log.warning("writing a drive command took %.0f ms", took * 1000)
+            self._sent_at = now
             moving = moving or held  # still in charge: a held zero keeps the soft stop going
         elif self._last_sent_moving:
             self.send({"cmd": "drive", "v": 0, "w": 0})
@@ -291,6 +323,7 @@ class BaseLink:
             self.state.firmware = msg.get("fw")
             self.state.tof_ok = list(msg.get("tof") or [])
             self.state.cliff_use = list(msg.get("cliffUse") or [])
+            self.state.cliff_side = [int(x) for x in (msg.get("cliffSide") or []) if isinstance(x, (int, float))]
             self.state.halt_pin = msg.get("haltPin")
             self.state.power_button = msg.get("button")
             missing = [i + 1 for i, ok in enumerate(self.state.tof_ok) if not ok]

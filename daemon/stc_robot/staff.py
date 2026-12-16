@@ -1,5 +1,5 @@
 """The touch screen's own API: first-time setup, the mode chooser, the PIN-locked staff
-menu (power, mode, volume, Wi-Fi, pairing, health check).
+menu (power, mode, volume, Wi-Fi, Bluetooth speaker, pairing, health check).
 
 Everything is local (the server binds 127.0.0.1). Changing anything needs a staff session
 from the PIN (header X-Robot-Session), except during first-time setup and the mode
@@ -20,7 +20,7 @@ from typing import Any, Callable
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 
-from . import __version__, wifi
+from . import __version__, bluetooth, wifi
 from .local_state import MODES, PinGate, valid_pin
 from .pairing import Pairing
 
@@ -309,6 +309,47 @@ def register(app: FastAPI, ctx: StaffContext, push_ui: Callable[[], None]) -> No
         ok, message = await wifi.connect(ssid, password)
         if not ok:
             raise HTTPException(400, message)
+        return {"ok": True, "message": message}
+
+    # ---------------------------------------------------------------- Bluetooth speaker
+    @app.get("/api/robot/bluetooth")
+    async def bluetooth_list(request: Request, scan: int = 0) -> dict:
+        """Known speakers; ?scan=1 searches for new ones first (about 8 seconds)."""
+        staff(request)
+        if not bluetooth.available():
+            return {"available": False, "devices": []}
+        try:
+            devices = await (bluetooth.scan() if scan else bluetooth.known())
+        except Exception as err:  # noqa: BLE001
+            log.warning("bluetooth: %s", err)
+            return {"available": True, "devices": [], "error": "ค้นหาลำโพงไม่สำเร็จ"}
+        connected = next((d.mac for d in devices if d.connected), "")
+        if connected and not local.bt_speaker:  # paired some other way: remember it too
+            local.bt_speaker = connected
+            local.save()
+        return {"available": True, "devices": [d.as_dict() for d in devices], "chosen": local.bt_speaker}
+
+    @app.post("/api/robot/bluetooth")
+    async def bluetooth_action(request: Request) -> dict:
+        """{"mac": "AA:BB:..", "action": "connect" | "disconnect" | "forget"}"""
+        staff(request)
+        data = await body(request)
+        mac, action = str(data.get("mac") or "").upper(), data.get("action")
+        if not bluetooth.available():
+            raise HTTPException(501, "เครื่องนี้ไม่มีบลูทูธ")
+        if not bluetooth.valid_mac(mac) or action not in ("connect", "disconnect", "forget"):
+            raise HTTPException(400, "คำสั่งไม่ถูกต้อง")
+        if action == "connect":
+            ok, message = await bluetooth.connect(mac)
+            if not ok:
+                raise HTTPException(400, message)
+            local.bt_speaker = mac
+        else:
+            if local.bt_speaker == mac:
+                local.bt_speaker = ""  # don't reconnect what staff just turned off
+            await (bluetooth.disconnect(mac) if action == "disconnect" else bluetooth.forget(mac))
+            message = "ตัดการเชื่อมต่อแล้ว" if action == "disconnect" else "ลบลำโพงแล้ว"
+        local.save()
         return {"ok": True, "message": message}
 
     # ---------------------------------------------------------------- pairing

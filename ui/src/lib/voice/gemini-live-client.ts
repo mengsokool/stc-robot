@@ -280,6 +280,12 @@ export class GeminiLiveClient {
     this.ws.send(JSON.stringify(msg));
   }
 
+  /** A still picture for the model to look at (robot_look): sent as one video frame. */
+  sendImage(base64Jpeg: string, mimeType = "image/jpeg") {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.isSetupComplete) return;
+    this.ws.send(JSON.stringify({ realtimeInput: { video: { data: base64Jpeg, mimeType } } }));
+  }
+
   sendToolResponse(functionResponses: Array<{ id: string; name: string; response: Record<string, unknown> }>) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 

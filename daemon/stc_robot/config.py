@@ -76,6 +76,9 @@ class AgentConfig:
     barge_in: str = "off"
     # Mic level (0..1) needed to interrupt in "strict" mode. Raise if nearby voices still cut in.
     barge_in_min_rms: float = 0.06
+    # What the agent may do with the robot itself (robot_* tools, answered by the daemon):
+    # -1 nothing | 0 read status, look through the camera | 1 + volume | 2 + small moves on the spot
+    robot_tools_level: int = 2
 
 
 @dataclass
@@ -106,9 +109,13 @@ class RoamConfig:
     # "stationary" = stay put | "roam" = wander the area while showing posters.
     # The robot's settings in STC Link's dashboard can override this.
     mode: str = "stationary"
-    max_speed: float = 0.25        # m/s (0.60 at most)
-    robot_width: float = 0.45      # m, widest part of the body
-    body_radius: float = 0.28      # m, LiDAR centre to the furthest corner of the body
+    max_speed: float = 0.25        # m/s in the open (1.20 at most: the firmware's ceiling)
+    robot_width: float = 0.40      # m, widest part of the body
+    body_radius: float = 0.29      # m, LiDAR centre to the furthest corner of the body
+    # The body as a box around the LiDAR centre (m): front, back, half the width.
+    body_front: float = 0.20
+    body_back: float = 0.20
+    body_half_width: float = 0.20
     stop_distance: float = 0.50    # m from the LiDAR centre: never drive closer than this
     slow_distance: float = 1.20    # m: full speed only when this much space is ahead
     # After a visitor leaves or a conversation ends, wait this long before moving again.
@@ -180,7 +187,7 @@ def load_config(path: Path | None) -> Config:
         raise ValueError(f"roam.mode must be stationary or roam (got {config.roam.mode!r})")
     if config.roam.stop_distance >= config.roam.slow_distance:
         raise ValueError("roam.stop_distance must be smaller than roam.slow_distance")
-    config.roam.max_speed = max(0.0, min(0.60, config.roam.max_speed))  # the firmware's cap
+    config.roam.max_speed = max(0.0, min(1.20, config.roam.max_speed))  # the firmware's cap
 
     # Secrets can come from the environment instead of the file.
     config.stc_link.kiosk_token = os.environ.get("STC_KIOSK_TOKEN", config.stc_link.kiosk_token).strip()

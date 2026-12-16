@@ -11,7 +11,7 @@ export interface RobotState {
   faces: number;
   presenceError: string | null;
   robotMode?: WorkMode;
-  roam?: { active: boolean; reason: string | null; status?: string };
+  roam?: { active: boolean; reason: string | null; status?: string; follow?: { state: string } };
   power?: PowerState | null;
 }
 

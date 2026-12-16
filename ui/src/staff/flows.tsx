@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, lock, unlock, type PowerState, type UiState, type WorkMode } from "../daemon";
 import { RobotFace } from "../RobotFace";
 import { PinPad } from "./inputs";
-import { HealthList, PairingPanel, SpeakerTest, WifiPanel } from "./panels";
+import { BluetoothPanel, HealthList, PairingPanel, SpeakerTest, WifiPanel } from "./panels";
 
 // ---------------------------------------------------------------- splash
 
@@ -297,7 +297,7 @@ export function GearButton({ onOpen }: { onOpen: () => void }) {
   );
 }
 
-type Page = "main" | "wifi" | "stc" | "health" | "advanced" | "pin";
+type Page = "main" | "wifi" | "bluetooth" | "stc" | "health" | "advanced" | "pin";
 
 export function StaffMenu({ ui, onClose }: { ui: UiState; onClose: () => void }) {
   const [unlocked, setUnlocked] = useState(false);
@@ -428,6 +428,7 @@ export function StaffMenu({ ui, onClose }: { ui: UiState; onClose: () => void })
 
               <ul className="list list--nav">
                 <li><button className="list__row" onClick={() => setPage("wifi")}><span className="list__main">Wi-Fi</span><span className="list__side">›</span></button></li>
+                <li><button className="list__row" onClick={() => setPage("bluetooth")}><span className="list__main">ลำโพงบลูทูธ</span><span className="list__side">›</span></button></li>
                 <li><button className="list__row" onClick={() => setPage("stc")}><span className="list__main">STC Link</span><span className="list__side">{ui.paired ? "เชื่อมต่อแล้ว" : "ยังไม่จับคู่"} ›</span></button></li>
                 <li><button className="list__row" onClick={() => setPage("health")}><span className="list__main">ตรวจความพร้อมของเครื่อง</span><span className="list__side">›</span></button></li>
                 <li><button className="list__row" onClick={() => setPage("advanced")}><span className="list__main">ขั้นสูง</span><span className="list__side">›</span></button></li>
@@ -437,6 +438,7 @@ export function StaffMenu({ ui, onClose }: { ui: UiState; onClose: () => void })
           )}
 
           {page === "wifi" && (<>{back("Wi-Fi")}<WifiPanel /></>)}
+          {page === "bluetooth" && (<>{back("ลำโพงบลูทูธ")}<BluetoothPanel /></>)}
           {page === "stc" && (<>{back("STC Link")}<PairingPanel ui={ui} /></>)}
           {page === "health" && (<>{back("ตรวจความพร้อมของเครื่อง")}<HealthList /></>)}
           {page === "advanced" && (

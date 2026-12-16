@@ -93,6 +93,14 @@ export const TOOL_TITLES: Record<string, string> = {
   checkTicketStatus: "ตรวจสอบสถานะ Ticket",
   getRoutableStaff: "ค้นหาเจ้าหน้าที่ผู้รับผิดชอบ",
   getLineConnectedStaff: "ตรวจสอบเจ้าหน้าที่ในระบบ",
+  robot_status: "ตรวจสถานะตัวพริม",
+  robot_look: "ดูภาพจากกล้อง",
+  robot_volume: "ปรับความดังเสียง",
+  robot_turn_to_person: "หันหาผู้มาเยือน",
+  robot_turn: "หมุนตัว",
+  robot_step_back: "ถอยหลัง",
+  robot_stop: "หยุดเคลื่อนที่",
+  robot_follow: "เตรียมเดินตาม",
 };
 
 const MAX_TOOL_OUTPUT_CHARS = 24_000;
@@ -177,6 +185,10 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
   const [loadedTools, setLoadedTools] = useState<Array<{ name: string; description: string; isMcp: boolean }>>([]);
 
   const clientRef = useRef<GeminiLiveClient | null>(null);
+  // Bumped by every connect and every disconnect. Connecting takes a few seconds (token,
+  // instructions, tools); one ended meanwhile ("end" pressed while it said preparing) must
+  // not go on and open a session that then greets the next person out of nowhere.
+  const attemptRef = useRef(0);
   const recorderRef = useRef<AudioRecorder | null>(null);
   const playerRef = useRef<AudioStreamPlayer | null>(null);
   useEffect(() => {
@@ -314,6 +326,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
   }, []);
 
   const disconnect = useCallback(() => {
+    attemptRef.current++;
     if (idleSleepTimerRef.current) {
       clearTimeout(idleSleepTimerRef.current);
       idleSleepTimerRef.current = null;
@@ -339,11 +352,12 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
       console.warn("[useStcLive] Error disconnecting client:", e);
     }
 
-    if (clientRef.current) {
+    if (clientRef.current || sessionRef.current) {
       flushHeard();
       flushSaid();
       logEntry({ kind: "end" });
     }
+    sessionRef.current = 0;
     recorderRef.current = null;
     playerRef.current = null;
     clientRef.current = null;
@@ -379,6 +393,9 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
   );
 
   const connect = useCallback(async (connectOptions?: { proactiveGreeting?: boolean }) => {
+    const attempt = ++attemptRef.current;
+    // Ended (or started again) while we were still preparing: stop here.
+    const cancelled = () => attemptRef.current !== attempt;
     try {
       // Guard against duplicate/ghost clients: disconnect any active session first
       if (clientRef.current) {
@@ -425,6 +442,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
         throw new Error("ไม่สามารถขอสิทธิ์เชื่อมต่อ Gemini Live ได้");
       }
       const { token: liveToken } = await tokenRes.json();
+      if (cancelled()) return;
       if (!liveToken) {
         throw new Error("สิทธิ์เชื่อมต่อ Gemini Live ไม่พร้อมใช้งาน");
       }
@@ -443,10 +461,12 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
         throw new Error("ไม่สามารถดึง System Instructions สำหรับ PR Agent ได้");
       }
       const { systemInstruction } = await instrRes.json();
+      if (cancelled()) return;
 
-      // 3. Use Pre-loaded Tools or fallback fetch if empty
+      // 3. Fresh tool list for every conversation (the daemon adds the robot's own tools,
+      // which can change while the page stays open); the pre-loaded list is only a fallback.
       let tools: ToolDeclaration[] = rawToolsRef.current;
-      if (tools.length === 0) {
+      {
         try {
           const toolsRes = await fetch("/api/agent/live-tools", {
             headers: authHeaders,
@@ -471,6 +491,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
         }
       }
 
+      if (cancelled()) return;
       if (enabledTools !== undefined) {
         tools = tools.filter((t) => enabledTools.includes(t.name));
       }
@@ -558,6 +579,10 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
         tools,
         realtimeInputConfig: realtimeInputConfigFor(bargeIn),
         onOpen: async () => {
+          if (clientRef.current !== client) {
+            client.disconnect(); // ended while the socket was opening
+            return;
+          }
           setIsConnected(true);
           setIsConnecting(false);
           setOrbState("idle");
@@ -609,16 +634,18 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           try {
             // Start microphone streaming ONLY after WebSocket setup is confirmed by Google
             await recorder.start();
+            if (recorderRef.current !== recorder) recorder.stop(); // ended meanwhile
           } catch (micErr: any) {
             console.error("[useStcLive] Microphone start error:", micErr);
             addEvent("error", "ไม่สามารถเปิดไมโครโฟนได้", micErr?.message);
           }
+          if (clientRef.current !== client) return;
 
           // If triggered by presence, proactively greet the visitor first
           if (connectOptions?.proactiveGreeting) {
             addEvent("speech", "ทักทายผู้มาเยือนอัตโนมัติ (Proactive Greeting)");
             setTimeout(() => {
-              client.sendInitialGreeting();
+              if (clientRef.current === client) client.sendInitialGreeting();
             }, 150);
           }
         },
@@ -634,6 +661,7 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
           disconnect();
         },
         onAudioData: (base64Audio) => {
+          if (clientRef.current !== client) return; // ended: say nothing more
           lastAgentAudioRef.current = Date.now();
           if (dropAgentAudioRef.current) return;
           if (!agentTurnActiveRef.current) {
@@ -698,6 +726,19 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
             });
 
             const { result, error } = await execRes.json();
+            // robot_look: the picture goes to the model as an image, not as text in the reply.
+            const image = result?.image;
+            if (image && typeof image.data === "string") {
+              delete result.image;
+              const mime = image.mimeType || "image/jpeg";
+              // A lone frame on the video stream was only taken in once the next one came, so
+              // Prim answered from the picture before (one look behind). Send it twice and give
+              // the model a moment to take it in before it gets the result and answers.
+              if (clientRef.current === client) client.sendImage(image.data, mime);
+              await new Promise((r) => setTimeout(r, 400));
+              if (clientRef.current === client) client.sendImage(image.data, mime);
+              await new Promise((r) => setTimeout(r, 600));
+            }
             const durationMs = Math.round(performance.now() - startTime);
             const output = limitToolOutput(error ? { error } : result ?? { success: true });
 
@@ -775,9 +816,11 @@ export function useStcLive(options: UseStcLiveOptions = {}) {
         },
       });
 
+      if (cancelled()) return;
       clientRef.current = client;
       client.connect();
     } catch (err: any) {
+      if (cancelled()) return; // ended meanwhile: nothing to report
       console.error("[useStcLive] Connection error:", err);
       logEntry({ kind: "event", error: `could not connect: ${err?.message ?? err}` });
       addEvent("error", "ไม่สามารถเชื่อมต่อระบบเสียงได้", err?.message);

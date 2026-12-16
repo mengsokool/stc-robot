@@ -229,9 +229,9 @@ def step_ff(b: Base, a) -> None:
 
 def step_pid(b: Base, a) -> None:
     m_per_tick = math.pi * a.wheel / a.tpr
-    for v, w in ((0.1, 0.0), (0.2, 0.0), (0.3, 0.0), (-0.15, 0.0), (0.0, 0.8)):
-        tel = b.run(2.5, lambda: b.send(cmd="drive", v=v, w=w))
-        vl, vr = rate(tel, 0, 1.2) * m_per_tick, rate(tel, 1, 1.2) * m_per_tick
+    for v, w in ((0.1, 0.0), (0.3, 0.0), (0.6, 0.0), (1.0, 0.0), (-0.3, 0.0), (0.0, 1.5)):
+        tel = b.run(5.0, lambda: b.send(cmd="drive", v=v, w=w))
+        vl, vr = rate(tel, 0, 3.8) * m_per_tick, rate(tel, 1, 3.8) * m_per_tick  # after the soft ramp
         want_l, want_r = v - w * a.track / 2, v + w * a.track / 2
         duty = tel[-1]["duty"] if tel else "?"
         print(f"  v {v:+.2f} w {w:+.1f}: left {vl:+.3f}/{want_l:+.3f}  right {vr:+.3f}/{want_r:+.3f} m/s"

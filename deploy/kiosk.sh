@@ -26,6 +26,8 @@ while true; do
   sed -i 's/"exited_cleanly":false/"exited_cleanly":true/; s/"exit_type":"Crashed"/"exit_type":"Normal"/' \
     "${PROFILE}/Default/Preferences" 2>/dev/null || true
 
+  # --disable-features SideBySide/SplitView/TouchDrag*: a finger dragging a poster to the
+  #   screen edge opened it beside the page (split view) and left the kiosk split in two.
   # --autoplay-policy: the agent must speak without a tap first.
   # --use-fake-ui-for-media-stream: auto-allows the microphone prompt for this local page.
   # --password-store=basic: with auto-login the keyring is locked, and Chromium would
@@ -38,7 +40,7 @@ while true; do
     --password-store=basic \
     --disable-infobars \
     --disable-session-crashed-bubble \
-    --disable-features=Translate,TranslateUI \
+    --disable-features=Translate,TranslateUI,SideBySide,SplitView,TouchDragAndContextMenu,TouchDragOnShortPress \
     --overscroll-history-navigation=0 \
     --disable-pinch \
     --check-for-update-interval=31536000 \

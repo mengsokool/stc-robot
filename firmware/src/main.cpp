@@ -2,8 +2,8 @@
 //
 // The ESP32 owns everything that must stay safe even if the Pi hangs:
 //   - motors only move while the host keeps sending drive commands (HOST_TIMEOUT_MS),
-//   - cliff sensors (VL53L0X x2, looking down in front of the wheels): an edge stops the
-//     robot at once; it may then only reverse straight back,
+//   - cliff sensors (VL53L0X, looking down ahead of and behind the wheels): an edge stops
+//     the robot at once; it may then only drive straight away from it,
 //   - forward speed is capped by the front ultrasonic, reversing by the rear one,
 //   - E-stop (command or optional button input) disables the motor drivers,
 //   - main power: closes the self-holding relay at boot and opens it only at the end of
@@ -34,7 +34,7 @@
 #include "power.h"
 #include "sensors.h"
 
-static const char* kFirmwareVersion = "0.3.10";
+static const char* kFirmwareVersion = "0.3.21";
 
 Wheel leftWheel(PIN_L_RPWM, PIN_L_LPWM, PIN_L_EN, PIN_L_ENC_A, PIN_L_ENC_B,
                 LEFT_MOTOR_INVERT, LEFT_ENCODER_INVERT);
@@ -73,11 +73,12 @@ static float speedCap(int mm, int stopMm, int slowMm) {
 }
 
 static float forwardCap(const Ranges& r) {
-  if (r.anyCliff()) return 0.f;
+  if (r.frontCliff()) return 0.f;
   return speedCap(r.front(), STOP_DISTANCE_MM, SLOW_DISTANCE_MM);
 }
 
 static float reverseCap(const Ranges& r) {
+  if (r.rearCliff()) return 0.f;
   return speedCap(r.rear(), REAR_STOP_DISTANCE_MM, REAR_SLOW_DISTANCE_MM);
 }
 
@@ -104,6 +105,9 @@ static void sendHello(const Ranges& r) {
   JsonArray use = doc["cliffUse"].to<JsonArray>();  // 0 = reported only, never stops the robot
   for (int i = 0; i < 3; i++)
     if (r.tofInstalled[i]) use.add(sensors::cliffInUse(i) ? 1 : 0);
+  JsonArray side = doc["cliffSide"].to<JsonArray>();  // 1 = ahead of the wheels, -1 = behind
+  for (int i = 0; i < 3; i++)
+    if (r.tofInstalled[i]) side.add(sensors::cliffSide(i));
   // Every address that answers on I2C (wiring check). Expect 0x30, 0x31 for the cliff
   // sensors; 0x29 = a sensor that never got re-addressed; empty = no power / SDA-SCL.
   JsonArray i2c = doc["i2c"].to<JsonArray>();
@@ -123,6 +127,11 @@ static void sendPowerState() {
   doc["reason"] = power::reason();
   sendJson(doc);
 }
+
+// Why it stopped, since boot: cliff flags (and the last one: sensor, reading mm, height mm)
+// and drive-command timeouts. For chasing stop-go while driving.
+static uint32_t cliffStops = 0, watchdogStops = 0;
+static int lastCliff[3] = {-1, 0, 0};
 
 static void sendTelemetry(const Ranges& r, float cap, bool hostAlive, bool estop, bool motorsOn) {
   JsonDocument doc;
@@ -144,6 +153,9 @@ static void sendTelemetry(const Ranges& r, float cap, bool hostAlive, bool estop
   JsonArray cliff = doc["cliff"].to<JsonArray>();
   for (int i = 0; i < 3; i++)
     if (r.tofInstalled[i]) cliff.add(r.cliff[i] ? 1 : 0);
+  JsonArray tofH = doc["tofH"].to<JsonArray>();  // height of the floor under each sensor, mm
+  for (int i = 0; i < 3; i++)
+    if (r.tofInstalled[i]) tofH.add(r.tofHeight[i]);
   JsonArray tofFix = doc["tofFix"].to<JsonArray>();  // [sensor losses, bus recoveries] since boot
   tofFix.add(sensors::tofLossCount());
   tofFix.add(sensors::busRecoveryCount());
@@ -157,6 +169,14 @@ static void sendTelemetry(const Ranges& r, float cap, bool hostAlive, bool estop
   doc["cap"] = serialized(String(cap, 2));
   doc["estop"] = estop;
   doc["host"] = hostAlive;
+  JsonArray stops = doc["stops"].to<JsonArray>();
+  stops.add(cliffStops);
+  stops.add(watchdogStops);
+  stops.add(lastCliff[0]);
+  stops.add(lastCliff[1]);
+  stops.add(lastCliff[2]);
+  doc["wheelFault"] = drive.wheelFault();
+  doc["faultLatched"] = drive.faultLatched();  // 1 left, 2 right, 3 both: encoder not moving under power
   doc["relay"] = motorsOn;  // motor drivers enabled (name kept for the daemon)
   doc["pwr"] = power::shuttingDown() ? "shutting_down" : "on";
   doc["btn"] = power::buttonPressed();
@@ -187,6 +207,8 @@ static void handleLine(const char* line, const Ranges& r) {
     }
     drive.setTarget(v, w, doc["brake"] | false);
     lastDriveMs = millis();
+  } else if (strcmp(cmd, "clearFault") == 0) {
+    drive.clearFault();
   } else if (strcmp(cmd, "stop") == 0) {
     drive.stopNow();
   } else if (strcmp(cmd, "estop") == 0) {
@@ -262,10 +284,13 @@ void setup() {
 void loop() {
   static uint32_t lastControlMs = millis();
   static uint32_t lastTelemetryMs = 0;
-  const uint32_t now = millis();
-
   const Ranges& r = sensors::poll();
   readSerial(r);
+  // After reading: a command handled just now sets lastDriveMs = millis(), and a "now" taken
+  // before it would be older, so now - lastDriveMs wrapped round to ~4 billion ms -> "no
+  // command", the watchdog braked. That was the stop-go while driving (more commands, more
+  // often), up to 0.3.19.
+  const uint32_t now = millis();
 
   switch (power::poll()) {
     case power::Event::ButtonPress: {
@@ -292,7 +317,16 @@ void loop() {
   // A wheel is near an edge: stop right now, don't wait for the next control tick.
   static bool wasCliff = false;
   const bool cliff = !benchMode && r.anyCliff();
-  if (cliff && !wasCliff) drive.stopNow();
+  if (cliff && !wasCliff) {
+    drive.stopNow();
+    cliffStops++;
+    for (int i = 0; i < 3; i++)
+      if (r.tofInstalled[i] && r.cliff[i]) {
+        lastCliff[0] = i;
+        lastCliff[1] = r.tof[i];
+        lastCliff[2] = r.tofHeight[i];
+      }
+  }
   wasCliff = cliff;
 
   if (now - lastControlMs >= 1000 / CONTROL_HZ) {
@@ -302,6 +336,9 @@ void loop() {
     if (raw) {
       drive.updateRaw(dt, rawL, rawR, motorsOn);
     } else {
+      static bool wasDriving = false;
+      if (wasDriving && !driving && (drive.targetV() != 0 || drive.targetW() != 0)) watchdogStops++;
+      wasDriving = driving;
       if (!driving) drive.setTarget(0, 0, true);  // watchdog: no fresh command -> stop
       if (benchMode) drive.update(dt, 1.f, 1.f, true, motorsOn);
       else drive.update(dt, forwardCap(r), reverseCap(r), !cliff, motorsOn);

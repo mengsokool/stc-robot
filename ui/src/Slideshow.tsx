@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PlaylistItem } from "./daemon";
 
 /**
@@ -6,8 +6,10 @@ import type { PlaylistItem } from "./daemon";
  * - Images advance on a timer with a slow Ken Burns zoom; videos advance when they end.
  * - The outgoing slide stays underneath while the new one fades in (no flash to black).
  * - A thin progress line and slide dots show what's coming.
+ * - Videos play with their sound while `sound` is on (off during a conversation, so the
+ *   agent's microphone doesn't hear them); the outgoing slide is always silent.
  */
-export function Slideshow({ items }: { items: PlaylistItem[] }) {
+export function Slideshow({ items, sound = false }: { items: PlaylistItem[]; sound?: boolean }) {
   const [index, setIndex] = useState(0);
   const [prev, setPrev] = useState<PlaylistItem | null>(null);
   const [videoProgress, setVideoProgress] = useState(0);
@@ -47,6 +49,7 @@ export function Slideshow({ items }: { items: PlaylistItem[] }) {
         className="slide slide--in"
         style={{ "--slide-seconds": `${seconds}s` } as React.CSSProperties}
         loop={count === 1}
+        sound={sound}
         onEnded={next}
         onError={next}
         onTimeUpdate={(p) => setVideoProgress(p)}
@@ -77,6 +80,7 @@ function Slide({
   className,
   style,
   loop,
+  sound = false,
   onEnded,
   onError,
   onTimeUpdate,
@@ -85,10 +89,21 @@ function Slide({
   className: string;
   style?: React.CSSProperties;
   loop?: boolean;
+  sound?: boolean;
   onEnded?: () => void;
   onError?: () => void;
   onTimeUpdate?: (progress: number) => void;
 }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  // Toggle the sound on the playing element (no restart), e.g. when a conversation starts.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.muted = !sound;
+    // Unmuting can make the browser pause it on some policies: keep it running.
+    if (v.paused) v.play().catch(() => {});
+  }, [sound]);
+
   if (item.type === "image") {
     return (
       <div className={className} style={style}>
@@ -102,9 +117,10 @@ function Slide({
     <div className={className} style={style}>
       <video
         className="slide__media"
+        ref={videoRef}
         src={item.url}
         autoPlay
-        muted
+        muted={!sound}
         playsInline
         loop={loop}
         onEnded={onEnded}

@@ -127,6 +127,7 @@ export function App() {
   const hasPosters = daemon.playlist.length > 0;
   const speakLevel = live.audioVolumes.output;
   const roaming = !!daemon.state?.roam?.active;
+  const following = !!daemon.state?.roam?.follow && daemon.state?.roam?.follow?.state !== "done";
 
   return (
     <main
@@ -135,7 +136,9 @@ export function App() {
       onClick={onScreenTap}
     >
       {hasPosters ? (
-        <Slideshow items={daemon.playlist} />
+        // Video sound only while the posters are what's on: silent while talking (the agent's
+        // microphone would hear it) and while paused.
+        <Slideshow items={daemon.playlist} sound={!inConversation && !paused && robotMode !== "conversation"} />
       ) : (
         !inConversation && <IdleHero noticed={noticed} dwellSeconds={dwellSeconds} paused={paused} />
       )}
@@ -146,7 +149,7 @@ export function App() {
 
       {!inConversation && (roaming || (paused && hasPosters)) && (
         <div className="hint-pill" aria-live="polite">
-          {paused ? "พักงานชั่วคราว" : "กำลังเดิน · แตะหน้าจอเพื่อให้หยุด"}
+          {paused ? "พักงานชั่วคราว" : following ? "กำลังเดินตาม · แตะหน้าจอเพื่อให้หยุด" : "กำลังเดิน · แตะหน้าจอเพื่อให้หยุด"}
         </div>
       )}
 

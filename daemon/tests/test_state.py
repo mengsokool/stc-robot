@@ -89,3 +89,24 @@ def test_tap_while_the_camera_sees_nobody_is_not_cut_off():
     assert s.tick(102.0) == []
     assert s.tick(107.0) == []
     assert s.tick(108.5) == [Command.END_CONVERSATION]  # still nobody 8 s in
+
+
+def test_an_end_the_screen_never_confirms_does_not_hang_the_robot():
+    s = RobotState()
+    s.on_manual_start(0.0)
+    s.on_session_started(1.0)
+    s.on_presence(False, 2.0)
+    s.tick(20.0)                       # visitor gone: asks the screen to end
+    assert s.end_requested and s.mode is Mode.CONVERSATION
+    s.tick(20.0 + s.timing.end_ack_seconds + 1)  # the page was reloaded: no session_ended
+    assert s.mode is Mode.COOLDOWN
+    s.tick(100.0)
+    assert s.on_manual_start(101.0) == [Command.START_CONVERSATION]  # a tap works again
+
+
+def test_screen_gone_ends_its_conversation():
+    s = RobotState()
+    s.on_manual_start(0.0)
+    s.on_session_started(1.0)
+    s.on_screen_gone(2.0)
+    assert s.mode is Mode.COOLDOWN and not s.session_active

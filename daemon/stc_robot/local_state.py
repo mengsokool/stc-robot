@@ -42,6 +42,7 @@ class LocalState:
     volume: float = 1.0               # 0..1, applied by the UI to everything it plays
     robot_token: str = ""             # from pairing; config.toml's robot_token wins if set
     remote_mode_seen: str = ""        # last mode STC Link's dashboard asked for (edge-triggered)
+    bt_speaker: str = ""              # Bluetooth speaker chosen on the screen (MAC), reconnected by itself
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -54,7 +55,7 @@ class LocalState:
         except (OSError, ValueError) as err:
             log.error("cannot read %s (%s): starting with defaults", path, err)
             return state
-        for key in ("setup_done", "mode", "pin_hash", "pin_salt", "volume", "robot_token", "remote_mode_seen"):
+        for key in ("setup_done", "mode", "pin_hash", "pin_salt", "volume", "robot_token", "remote_mode_seen", "bt_speaker"):
             if key in data:
                 setattr(state, key, data[key])
         if state.mode not in MODES:

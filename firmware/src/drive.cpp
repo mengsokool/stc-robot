@@ -124,6 +124,9 @@ void Wheel::stop() {
 void Wheel::measure(float dt) {
   int64_t now = ticks();
   float measured = (now - lastTicks_) * kMetersPerTick / dt;
+  // Real power for a while and not one encoder count: the encoder isn't seeing the wheel.
+  if (fabsf(duty_) >= STUCK_DUTY && now == lastTicks_) stuck_ += dt;
+  else stuck_ = 0;
   lastTicks_ = now;
   // Light low-pass: encoder steps at 50 Hz are coarse at walking speeds.
   speed_ = 0.6f * speed_ + 0.4f * measured;
@@ -135,21 +138,26 @@ void Wheel::driveRaw(float duty, float dt) {
   writeDuty(duty);
 }
 
-void Wheel::update(float targetMps, float dt) {
+void Wheel::update(float targetMps, float dt, bool gentle) {
   measure(dt);
+  const float slew = DUTY_SLEW_PER_S * dt;
 
   if (fabsf(targetMps) < 0.005f) {
-    stop();
+    integral_ = 0;
+    // Still rolling at the end of a soft stop: let the power fade instead of cutting it.
+    if (gentle && fabsf(duty_) > slew) writeDuty(approach(duty_, 0, slew));
+    else stop();
     return;
   }
 
   float error = targetMps - speed_;
-  integral_ = clampf(integral_ + error * dt, -0.25f, 0.25f);
+  integral_ = clampf(integral_ + error * dt, -PID_I_LIMIT, PID_I_LIMIT);
   float duty = copysignf(PWM_STATIC_DUTY, targetMps) + PID_FF * targetMps + PID_KP * error + PID_KI * integral_;
   // Jump over the gearbox deadband so small speeds still move the robot. Only from a
   // standstill: a turning wheel keeps going on less, and forcing it up makes it hunt.
   const bool standstill = fabsf(speed_) < 0.01f;
   if (standstill && fabsf(duty) > 0.001f && fabsf(duty) < PWM_MIN_DUTY) duty = copysignf(PWM_MIN_DUTY, duty);
+  if (gentle) duty = approach(duty_, duty, slew);
   writeDuty(duty);
 }
 
@@ -171,6 +179,26 @@ void DiffDrive::stopNow() {
 }
 
 void DiffDrive::update(float dt, float forwardCap, float reverseCap, bool turnAllowed, bool allowed) {
+  const int now = (left_.stuckSeconds() > STUCK_SECONDS ? 1 : 0) | (right_.stuckSeconds() > STUCK_SECONDS ? 2 : 0);
+  if (now && !fault_) {
+    if (windowT_ > FAULT_WINDOW_S) faults_ = 0, windowT_ = 0;
+    faults_++;
+    if (faults_ >= FAULT_LATCH_COUNT) latched_ = true;
+    fault_ = now;
+    faultT_ = 0;
+    stopNow();
+  }
+  windowT_ += dt;
+  if (fault_ && !latched_) {
+    faultT_ += dt;
+    if (faultT_ > FAULT_PAUSE_S) fault_ = 0;  // try again (the host decides where to)
+  }
+  if (fault_) {
+    targetV_ = targetW_ = 0;
+    left_.idle(dt);
+    right_.idle(dt);
+    allowed = false;
+  }
   if (!allowed) {
     stopNow();
     left_.enable(false);
@@ -192,12 +220,21 @@ void DiffDrive::update(float dt, float forwardCap, float reverseCap, bool turnAl
          hard || away ? HARD_JERK_MPS3 : SOFT_JERK_MPS3);
   sCurve(cmdW_, accW_, w, dt, MAX_ANG_ACCEL, MAX_ANG_ACCEL * (brake_ ? 2 : 1), MAX_ANG_JERK * (brake_ ? 3 : 1));
   // Hard stops: no ramp when something is at the stop distance or a wheel nears an edge.
-  if ((forwardCap <= 0.f && cmdV_ > 0) || (reverseCap <= 0.f && cmdV_ < 0)) cmdV_ = accV_ = 0;
-  if (!turnAllowed) cmdW_ = accW_ = 0;
+  bool hardStop = false;
+  if ((forwardCap <= 0.f && cmdV_ > 0) || (reverseCap <= 0.f && cmdV_ < 0)) {
+    cmdV_ = accV_ = 0;
+    hardStop = true;
+  }
+  if (!turnAllowed) {
+    hardStop = hardStop || fabsf(cmdW_) > 0.f;
+    cmdW_ = accW_ = 0;
+  }
+  // Motor power follows smoothly, except when stopping hard.
+  const bool gentle = !(hard || away || hardStop);
 
   float half = TRACK_WIDTH_M / 2;
-  left_.update(cmdV_ - cmdW_ * half, dt);
-  right_.update(cmdV_ + cmdW_ * half, dt);
+  left_.update(cmdV_ - cmdW_ * half, dt, gentle);
+  right_.update(cmdV_ + cmdW_ * half, dt, gentle);
 }
 
 void DiffDrive::updateRaw(float dt, float leftDuty, float rightDuty, bool allowed) {

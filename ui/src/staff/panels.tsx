@@ -222,3 +222,94 @@ export function WifiPanel({ onConnected }: { onConnected?: () => void }) {
     </div>
   );
 }
+
+// ---------------------------------------------------------------- Bluetooth speaker
+
+interface Speaker {
+  mac: string;
+  name: string;
+  paired: boolean;
+  connected: boolean;
+}
+
+export function BluetoothPanel() {
+  const [devices, setDevices] = useState<Speaker[] | null>(null);
+  const [available, setAvailable] = useState(true);
+  const [scanning, setScanning] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const load = useCallback((scan: boolean) => {
+    if (scan) setScanning(true);
+    api<{ available: boolean; devices: Speaker[]; error?: string }>(`/api/robot/bluetooth${scan ? "?scan=1" : ""}`)
+      .then((r) => {
+        setAvailable(r.available);
+        setDevices(r.devices);
+        if (r.error) setMessage(r.error);
+      })
+      .catch((e) => {
+        setDevices((d) => d ?? []);
+        setMessage((e as Error).message);
+      })
+      .finally(() => setScanning(false));
+  }, []);
+  useEffect(() => load(false), [load]);
+
+  const act = async (dev: Speaker, action: "connect" | "disconnect" | "forget") => {
+    setBusy(dev.mac);
+    setMessage(null);
+    try {
+      const r = await api<{ message: string }>("/api/robot/bluetooth", { body: { mac: dev.mac, action } });
+      setMessage(r.message);
+      load(false);
+    } catch (e) {
+      setMessage((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!available) return <p className="muted">เครื่องนี้ไม่มีบลูทูธ</p>;
+
+  return (
+    <div className="wifi">
+      <p className="muted small">เปิดลำโพงให้อยู่ในโหมดจับคู่ แล้วกด “ค้นหาลำโพง” เมื่อต่อแล้ว เสียงของหุ่นจะออกที่ลำโพงนั้น และหุ่นจะต่อให้เองเมื่อเปิดลำโพงครั้งต่อไป</p>
+      {message && <p className="error-text">{message}</p>}
+      {!devices ? (
+        <p className="muted">กำลังโหลด…</p>
+      ) : devices.length === 0 ? (
+        <p className="muted">{scanning ? "กำลังค้นหา…" : "ยังไม่พบลำโพง"}</p>
+      ) : (
+        <ul className="list">
+          {devices.map((d) => (
+            <li key={d.mac}>
+              <div className="list__row">
+                <span className="list__main">{d.name}</span>
+                <span className="list__side">
+                  {busy === d.mac ? (
+                    "กำลังดำเนินการ…"
+                  ) : d.connected ? (
+                    <>
+                      เชื่อมต่ออยู่
+                      <button className="link-button" disabled={!!busy} onClick={() => act(d, "disconnect")}>ตัดการเชื่อมต่อ</button>
+                    </>
+                  ) : (
+                    <>
+                      <button className="link-button" disabled={!!busy} onClick={() => act(d, "connect")}>เชื่อมต่อ</button>
+                      {d.paired && (
+                        <button className="link-button" disabled={!!busy} onClick={() => act(d, "forget")}>ลืม</button>
+                      )}
+                    </>
+                  )}
+                </span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <button className="link-button" disabled={scanning || !!busy} onClick={() => load(true)}>
+        {scanning ? "กำลังค้นหา… (ประมาณ 10 วินาที)" : "ค้นหาลำโพง"}
+      </button>
+    </div>
+  );
+}

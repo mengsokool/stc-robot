@@ -8,14 +8,20 @@ class Wheel {
   Wheel(int rpwm, int lpwm, int en, int encA, int encB, bool invertMotor, bool invertEncoder);
   void begin();
   void enable(bool on);
-  // Closed-loop speed control; call at CONTROL_HZ with the loop period.
-  void update(float targetMps, float dt);
+  // Closed-loop speed control; call at CONTROL_HZ with the loop period. gentle: motor power
+  // changes at most DUTY_SLEW_PER_S (ordinary driving); false: at once (hard stops).
+  void update(float targetMps, float dt, bool gentle = true);
   // Bench calibration: fixed duty, no speed loop (speed is still measured).
   void driveRaw(float duty, float dt);
   void stop();                       // duty 0 and reset the integrator
   float speedMps() const { return speed_; }
   int64_t ticks() const;
   float duty() const { return duty_; }
+  // Power on the motor but the encoder doesn't move (a loose encoder wire, or the wheel held):
+  // how long, s. The speed loop would otherwise keep raising the power up to full.
+  float stuckSeconds() const { return stuck_; }
+  // Motors off: keep measuring (so the reported speed is real, not the last one) and reset.
+  void idle(float dt) { measure(dt); stuck_ = 0; }
 
  private:
   void measure(float dt);
@@ -24,7 +30,7 @@ class Wheel {
   bool invertMotor_, invertEncoder_;
   ESP32Encoder encoder_;
   int64_t lastTicks_ = 0;
-  float speed_ = 0, integral_ = 0, duty_ = 0;
+  float speed_ = 0, integral_ = 0, duty_ = 0, stuck_ = 0;
 };
 
 // Differential drive: (v, w) -> wheel speeds, with acceleration limits and the
@@ -45,8 +51,19 @@ class DiffDrive {
   float measuredW() const;
   float targetV() const { return targetV_; }
   float targetW() const { return targetW_; }
+  // 0 = fine, 1 = left, 2 = right, 3 = both: a wheel got power and its encoder didn't move
+  // (held against something, or the encoder isn't seeing it). The motors pause for
+  // FAULT_PAUSE_S, then it may try again; FAULT_LATCH_COUNT of them within FAULT_WINDOW_S
+  // (a dead encoder, not a jammed wheel) keep them off until a restart or "clearFault".
+  int wheelFault() const { return fault_; }
+  bool faultLatched() const { return latched_; }
+  void clearFault() { fault_ = 0; latched_ = false; faults_ = 0; }
 
  private:
+  int fault_ = 0;
+  bool latched_ = false;
+  int faults_ = 0;
+  float faultT_ = 0, windowT_ = 0;
   Wheel& left_;
   Wheel& right_;
   float targetV_ = 0, targetW_ = 0;  // requested by the host

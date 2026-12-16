@@ -9,13 +9,13 @@
 // ============================================================================
 
 // ---- I2C: VL53L0X CLIFF sensors (SDA/SCL shared, one XSHUT each, -1 = not installed) ---
-// Mounted in front of each drive wheel, looking DOWN at the floor, angled forward so the
-// spot lands >= 10 cm ahead of the wheel (the robot needs ~4 cm to stop from 0.25 m/s).
+// Looking DOWN at the floor, one ahead of the wheels and one behind them (CLIFF_SIDE_*),
+// angled out so the spot lands >= 10 cm from the wheel (~4 cm to stop from 0.25 m/s).
 // A reading much longer than the floor (or no reading at all) = edge / step down.
 #define PIN_I2C_SDA        40
 #define PIN_I2C_SCL        41
-#define PIN_TOF_XSHUT_1    38   // cliff sensor, LEFT wheel
-#define PIN_TOF_XSHUT_2    39   // cliff sensor, RIGHT wheel
+#define PIN_TOF_XSHUT_1    38   // cliff sensor 1: REAR (see CLIFF_SIDE_*)
+#define PIN_TOF_XSHUT_2    39   // cliff sensor 2: FRONT
 #define PIN_TOF_XSHUT_3    -1   // not installed
 
 // ---- 2x US-100 ultrasonic in TRIG/ECHO mode (jumper on the back REMOVED) --------
@@ -94,22 +94,30 @@
 // ---- Robot body (measure yours) -----------------------------------------------
 #define WHEEL_DIAMETER_M     0.100f  // wheel diameter
 #define TRACK_WIDTH_M        0.360f  // distance between the two wheel centres
-#define ENCODER_TICKS_PER_REV 1320   // encoder counts per WHEEL turn (motor CPR x gear ratio x 4 for full quad)
+#define ENCODER_TICKS_PER_REV 5700   // encoder counts per WHEEL turn. Was 1320: the LiDAR showed the robot moving
+                                     // ~1/4.3 of what the wheels counted (2026-12-16, scan matching)
 
 // ---- Limits -------------------------------------------------------------------
-#define MAX_LINEAR_MPS       0.60f   // half a walking pace; what the sensors can still stop in time
-#define MAX_ANGULAR_RPS      1.80f
+#define MAX_LINEAR_MPS       1.20f   // the Pi plans the speed (LiDAR); this is only the ceiling.
+                                     // IBT-2 + these motors: ~2.0 m/s at full duty, no load (2026-12-15)
+#define MAX_ANGULAR_RPS      3.00f   // wheels at the body centre: spins on the spot
 // Speed changes follow an S-curve (limited jerk), so a tall robot starts and stops gently.
-#define MAX_ACCEL_MPS2       0.40f   // speeding up
-#define SOFT_DECEL_MPS2      0.50f   // ordinary slowing down and stopping
-#define SOFT_JERK_MPS3       1.00f
+// Soft for everything ordinary (starting, a visitor, a mode change); hard only when it
+// matters: something at the stop distance, an edge, E-stop, or the host gone silent.
+#define MAX_ACCEL_MPS2       0.30f   // speeding up (2026-12-15: 0.40 felt like a jolt)
+#define SOFT_DECEL_MPS2      0.35f   // ordinary slowing down and stopping
+#define SOFT_JERK_MPS3       0.60f
 #define HARD_DECEL_MPS2      1.20f   // something is close, "brake", or the host went silent
 #define HARD_JERK_MPS3       8.00f
+// Motor power may change by at most this much per second (1.0 = 0 to full in 1 s) in
+// ordinary driving, so the speed loop can't kick the motors or pull current spikes.
+// Hard stops skip it.
+#define DUTY_SLEW_PER_S      1.50f
 #define MAX_ANG_ACCEL        4.00f   // rad/s^2
 #define MAX_ANG_JERK         20.0f   // rad/s^3
 #define PWM_FREQ_HZ          20000   // above hearing range
 #define PWM_BITS             10
-#define PWM_MIN_DUTY         0.13f   // below this the gear motors don't start (measured 2026-11-30, wheels lifted)
+#define PWM_MIN_DUTY         0.13f   // below this the gear motors don't start (IBT-2: 0.11-0.13, 2026-12-15, wheels lifted)
 
 // ---- Safety distances (mm) ------------------------------------------------------
 // Front ultrasonic (upper body): forward motion is refused closer than STOP, slowed below SLOW.
@@ -119,32 +127,58 @@
 #define REAR_STOP_DISTANCE_MM 250
 #define REAR_SLOW_DISTANCE_MM 600
 // Cliff sensors: distance from the sensor to flat floor along its beam. MEASURE IT on
-// your robot (telemetry "tof") and set it here. A reading longer than
-// CLIFF_FLOOR_MM + CLIFF_MARGIN_MM, or no valid reading for CLIFF_MISSING_MS, is a cliff:
-// the robot stops at once and may only reverse until the floor is back.
-// Per sensor (left wheel, right wheel, 3rd): the two are not mounted at the same height.
-// Measured 2026-11-27 on flat floor: left 113 mm, right 184 mm.
-#define CLIFF_FLOOR_LEFT_MM  113
-#define CLIFF_FLOOR_RIGHT_MM 184
+// your robot (telemetry "tof") and set it here. The floor counts as missing when it is
+// further or closer than the limits below, as a height (mm up/down from the floor), or
+// when there is no valid reading for CLIFF_MISSING_MS: that is a cliff and the robot stops
+// driving that way.
+// Per sensor (1, 2, 3): they are not mounted at the same height or angle.
+// Measured 2026-12-15 on flat floor, new frame, 50 readings each (sd ~2 mm):
+//   sensor 1 (rear)  183.6 mm; a 20 mm block -> 163.6 mm: the beam is vertical (cos 1.00)
+//   sensor 2 (front) 108.6 mm; a 20 mm block ->  84.3 mm: tilted ~35 deg forward (cos 0.82)
+#define CLIFF_FLOOR_1_MM     184
+#define CLIFF_FLOOR_2_MM     109
 #define CLIFF_FLOOR_3_MM     80
+// cos(beam angle from vertical) x 100: turns a change along the beam into a height.
+// Measure with a flat block of known height (>= 20 mm, wide enough to fill the beam):
+// height / (floor reading - reading on the block) x 100.
+#define CLIFF_COS_1          100
+#define CLIFF_COS_2          82
+#define CLIFF_COS_3          100
+// Which way each sensor looks: 1 = ahead of the wheels (an edge there stops driving forward,
+// reversing is still allowed), -1 = behind them (an edge there stops reversing).
+#define CLIFF_SIDE_1         -1
+#define CLIFF_SIDE_2         1
+#define CLIFF_SIDE_3         1
 // 0 = the sensor is read and reported but never stops the robot (don't trust it yet).
-// 2026-11-30: the right one reads ~178 mm where 80 mm was measured, so it may not be
-// looking at the floor. THERE IS NO EDGE PROTECTION ON A SIDE THAT IS 0: no stairs or steps.
-#define CLIFF_USE_LEFT       1
-#define CLIFF_USE_RIGHT      0
+// THERE IS NO EDGE PROTECTION ON A SIDE THAT IS 0: no stairs or steps.
+#define CLIFF_USE_1          1
+#define CLIFF_USE_2          1
 #define CLIFF_USE_3          1
-#define CLIFF_MARGIN_MM      25      // a step down deeper than this is an edge (readings: +-5 mm)
-#define CLIFF_STEP_UP_MM     25      // the floor this much CLOSER = a step up or a low obstacle: stop too
+// Limits as a HEIGHT from the floor, the same for every sensor whatever its angle.
+// Readings wobble +-2 mm (up to ~5 mm once in a while), so stay well above that.
+#define CLIFF_DROP_MM        15      // the floor this much LOWER = an edge / step down
+#define CLIFF_STEP_UP_MM     15      // the floor this much HIGHER = a step up or a low obstacle
+// Hysteresis: after a cliff, the floor must be back within this height before driving on
+// that way again, so a step right at the limit doesn't make the robot stop-start.
+#define CLIFF_RELEASE_MM     10
 #define CLIFF_MISSING_MS     60      // two bad readings in a row
+// A wheel with at least this much power and no encoder count for this long: stop both motors
+// (2026-12-15: a dead left encoder made the speed loop drive that wheel at full power).
+#define STUCK_DUTY           0.30f
+#define STUCK_SECONDS        0.5f
+#define FAULT_PAUSE_S        1.0f    // motors off this long after one, then it may drive again
+#define FAULT_LATCH_COUNT    4       // this many within FAULT_WINDOW_S: off until restart
+#define FAULT_WINDOW_S       30.0f
 #define HOST_TIMEOUT_MS      300     // no drive command for this long -> stop (host crashed/unplugged)
 
 // ---- Speed controller (per wheel, on wheel speed in m/s) -------------------------
-#define PID_KP               1.6f
-#define PID_KI               4.0f
+#define PID_KP               6.9f   // x4.3 with the tick fix (same loop as before)
+#define PID_KI               17.0f
+#define PID_I_LIMIT          0.06f  // m/s*s
 // Open-loop duty = PWM_STATIC_DUTY + PID_FF * speed. Measured 2026-11-30 with the wheels lifted,
 // both wheels alike; the loop adds what the load on the floor needs.
-#define PID_FF               0.6f
-#define PWM_STATIC_DUTY      0.09f   // friction: the duty that only just keeps a wheel turning
+#define PID_FF               2.03f  // duty per real m/s (full duty ~0.46 m/s on the floor)  // IBT-2, re-measured 2026-12-15 (duty 0.2 -> 0.36 m/s, 1.0 -> 1.99 m/s)
+#define PWM_STATIC_DUTY      0.05f   // friction: the duty that only just keeps a wheel turning
 
 // ---- Loop rates -----------------------------------------------------------------
 #define CONTROL_HZ           50

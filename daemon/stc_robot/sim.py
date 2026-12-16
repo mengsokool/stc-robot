@@ -22,9 +22,14 @@ from .lidar import LidarState, Scan
 Segment = tuple[float, float, float, float]
 Rect = tuple[float, float, float, float]  # x0, y0, x1, y1: floor drops away (LiDAR can't see it)
 
-# Cliff sensor spots (robot frame): ahead of each wheel; wheel contact points behind them.
-CLIFF_SPOTS = ((0.30, 0.18), (0.30, -0.18))   # left, right
-WHEELS = ((0.0, 0.18), (0.0, -0.18))
+# The body: a 40 x 40 cm box with the drive wheels at its centre and casters front and back.
+BODY_FRONT, BODY_BACK, BODY_HALF_WIDTH = 0.20, 0.20, 0.20
+# Cliff sensor spots (robot frame), like the real ToF: index 0 rear (looks straight down),
+# 1 front (tilted forward, sees the floor ~6 cm ahead of the body).
+CLIFF_SPOTS = ((-0.19, 0.0), (0.26, 0.0))
+CLIFF_SIDE = (-1, 1)
+# What touches the floor: wheels at the centre, casters near the front and back edge.
+WHEELS = ((0.0, 0.18), (0.0, -0.18), (0.17, 0.0), (-0.17, 0.0))
 
 
 @dataclass
@@ -34,6 +39,10 @@ class Circle:
     r: float
     vx: float = 0.0
     vy: float = 0.0
+    # A visitor walking a route: waypoints (x, y) at `speed`, then standing at the last one.
+    path: list = field(default_factory=list)
+    speed: float = 0.0
+    colour: int = -1              # what their clothes look like to the simulated camera (-1: none)
 
 
 def default_room() -> tuple[list[Segment], list[Circle], list[Rect]]:
@@ -87,10 +96,14 @@ class SimWorld:
     x: float = 1.0
     y: float = 1.0
     th: float = 0.4
-    body_radius: float = 0.28
-    max_accel: float = 0.4          # m/s^2, like MAX_ACCEL_MPS2 in the firmware
-    soft_decel: float = 0.5         # the firmware's S-curve limits (config.h)
+    body_radius: float = 0.29
+    max_speed: float = 1.2          # MAX_LINEAR_MPS
+    max_accel: float = 0.30         # m/s^2, like MAX_ACCEL_MPS2 in the firmware
+    soft_decel: float = 0.35        # the firmware's S-curve limits (config.h)
+    soft_jerk: float = 0.6
     hard_decel: float = 1.2
+    edge_decel: float = 2.0         # an edge: the firmware cuts the power (motor brake), wheels may slip
+    front_sensors: bool = False     # forward ultrasonic/ToF distance cap (removed from the robot)
     max_alpha: float = 4.0          # rad/s^2
     acc_v: float = 0.0
     acc_w: float = 0.0
@@ -106,6 +119,7 @@ class SimWorld:
     cmd_at: float = -1e9
     estop: bool = False
     collisions: int = 0
+    bumps: list = field(default_factory=list)  # (time, x, y, how) per collision
     falls: int = 0                  # a wheel went over an edge (must stay 0)
     fallen: bool = False
     distance: float = 0.0
@@ -162,6 +176,36 @@ class SimWorld:
         gap = best - self.body_radius
         return int(gap * 1000) if best < 4.0 else -1
 
+    def _obstacle_points(self) -> list[tuple[float, float]]:
+        """Walls and furniture as points every 2 cm (cached; they don't move)."""
+        if getattr(self, "_seg_pts", None) is None:
+            pts = []
+            for x1, y1, x2, y2 in self.segments:
+                n = max(1, int(math.hypot(x2 - x1, y2 - y1) / 0.02))
+                pts += [(x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n) for i in range(n + 1)]
+            self._seg_pts = pts
+        return self._seg_pts
+
+    def box_hits(self, x: float | None = None, y: float | None = None, th: float | None = None) -> bool:
+        """Does the body box at this pose (default: where it is) overlap anything?"""
+        x = self.x if x is None else x
+        y = self.y if y is None else y
+        th = self.th if th is None else th
+        c, s = math.cos(th), math.sin(th)
+
+        def gap(px: float, py: float) -> float:
+            dx, dy = px - x, py - y
+            lx, ly = dx * c + dy * s, dy * c - dx * s
+            ex = max(lx - BODY_FRONT, -BODY_BACK - lx, 0.0)
+            ey = max(abs(ly) - BODY_HALF_WIDTH, 0.0)
+            return math.hypot(ex, ey)
+
+        reach = math.hypot(BODY_FRONT, BODY_HALF_WIDTH) + 0.05
+        for px, py in self._obstacle_points():
+            if abs(px - x) < reach and abs(py - y) < reach and gap(px, py) <= 0.0:
+                return True
+        return any(gap(ci.x, ci.y) < ci.r for ci in self.circles)
+
     def clearance(self) -> float:
         """Distance from the robot's centre to the nearest obstacle surface."""
         best = math.inf
@@ -196,6 +240,17 @@ class SimWorld:
     def step(self, dt: float) -> None:
         self.sim_time += dt
         for c in self.circles:  # visitors walk and bounce off the walls
+            if c.path:
+                tx, ty = c.path[0]
+                d = math.hypot(tx - c.x, ty - c.y)
+                stepd = c.speed * dt
+                if d <= stepd:
+                    c.x, c.y = tx, ty
+                    c.path.pop(0)
+                else:
+                    c.x += (tx - c.x) / d * stepd
+                    c.y += (ty - c.y) / d * stepd
+                continue
             if c.vx or c.vy:
                 c.x += c.vx * dt
                 c.y += c.vy * dt
@@ -208,44 +263,57 @@ class SimWorld:
             return
         alive = self.sim_time - self.cmd_at < self.watchdog and not self.estop
         tv, tw = (self.cmd_v, self.cmd_w) if alive else (0.0, 0.0)
-        tv = max(-0.60, min(0.60, tv))
+        tv = max(-self.max_speed, min(self.max_speed, tv))
         asked, brake = tv, self.brake or not alive
-        if tv > 0:  # firmware forward cap from the front sensors
+        if tv > 0 and self.front_sensors:  # firmware forward cap from the front sensors
             front = self.front_mm()
             if front >= 0:  # firmware: full speed from SLOW_DISTANCE_MM, none at STOP_DISTANCE_MM
                 tv *= max(0.0, min(1.0, (front / 1000 - self.stop_distance) / (0.7 - self.stop_distance)))
-        elif tv < 0:  # and the rear one
+        elif tv < 0 and self.front_sensors:  # and the rear one
             rear = self.rear_mm()
             if 0 <= rear <= 250:
                 tv = 0.0
-        if any(self.cliff()):  # firmware: edge -> stop now, only straight reversing allowed
+        edge = [c and d > 0 for c, d in zip(self.cliff(), CLIFF_SIDE)], [c and d < 0 for c, d in zip(self.cliff(), CLIFF_SIDE)]
+        front_edge, rear_edge = any(edge[0]), any(edge[1])
+        if front_edge or rear_edge:  # firmware: edge -> no power that way, straight only
             tw = 0.0
             self.w = 0.0
-            if tv > 0:
+            if (tv > 0 and front_edge) or (tv < 0 and rear_edge):
                 tv = 0.0
-            if self.v > 0:
-                self.v = 0.0
+        braking_edge = (front_edge and self.v > 0) or (rear_edge and self.v < 0)
         hard = (brake or abs(tv) < 0.35 * abs(asked)) and abs(tv) < abs(self.v)
-        self.v, self.acc_v = self._s_curve(self.v, self.acc_v, tv, dt, self.max_accel,
-                                           self.hard_decel if hard else self.soft_decel, 8.0 if hard else 1.0)
+        if braking_edge:
+            self.v = math.copysign(max(0.0, abs(self.v) - self.edge_decel * dt), self.v)
+            self.acc_v = 0.0
+        else:
+            self.v, self.acc_v = self._s_curve(self.v, self.acc_v, tv, dt, self.max_accel,
+                                               self.hard_decel if hard else self.soft_decel,
+                                               8.0 if hard else self.soft_jerk)
         self.w, self.acc_w = self._s_curve(self.w, self.acc_w, tw, dt, self.max_alpha,
                                            self.max_alpha * (2 if brake else 1), 60.0 if brake else 20.0)
 
         nx = self.x + self.v * math.cos(self.th) * dt
         ny = self.y + self.v * math.sin(self.th) * dt
         ox, oy = self.x, self.y
-        was_clear = self.clearance() >= self.body_radius
-        self.x, self.y = nx, ny
-        if self.clearance() < self.body_radius:
-            self.x, self.y = ox, oy  # bumped: don't move into it
-            # Count only bumps the robot drove into, not visitors walking into a robot
-            # that is already standing still (simulated visitors don't look where they go).
+        was_clear = not self.box_hits()
+        if self.box_hits(nx, ny):
+            # Bumped: don't move into it. Count only bumps the robot drove into, not visitors
+            # walking into a robot standing still (simulated visitors don't look where they go).
             if was_clear and abs(self.v) > 0.02:
                 self.collisions += 1
+                self.bumps.append((round(self.sim_time, 2), round(self.x, 2), round(self.y, 2), "drive"))
             self.v = 0.0
         else:
+            self.x, self.y = nx, ny
             self.distance += math.hypot(nx - ox, ny - oy)
-        self.th = math.atan2(math.sin(self.th + self.w * dt), math.cos(self.th + self.w * dt))
+        nth = math.atan2(math.sin(self.th + self.w * dt), math.cos(self.th + self.w * dt))
+        if self.w and self.box_hits(th=nth):  # a corner swung into something
+            if was_clear and abs(self.w) > 0.05:
+                self.collisions += 1
+                self.bumps.append((round(self.sim_time, 2), round(self.x, 2), round(self.y, 2), "turn"))
+            self.w = 0.0
+        else:
+            self.th = nth
         if any(self._in_hole(*self._to_world(x, y)) for x, y in WHEELS):
             self.falls += 1
             self.fallen = True  # stays down: a real robot would be on its side
@@ -341,11 +409,15 @@ class SimBase(BaseLink):
         self.state.port = "sim"
         self.state.firmware = "sim"
         self.state.tof_ok = [1, 1]
+        self.state.cliff_side = list(CLIFF_SIDE)
         self._tel_stop = threading.Event()
         threading.Thread(target=self._telemetry, name="sim-base", daemon=True).start()
+        self._sender = threading.Thread(target=self._send_loop, name="sim-drive", daemon=True)
+        self._sender.start()
 
     def stop(self) -> None:
         self._tel_stop.set()
+        self._stop.set()
         with self.runner.lock:
             self.runner.world.command(0, 0)
         self.runner.release()
