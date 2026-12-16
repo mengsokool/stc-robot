@@ -57,7 +57,7 @@ class RoamStatus(str, Enum):
 
 @dataclass
 class RoamSettings:
-    max_speed: float = 0.25          # m/s cruising in the open
+    max_speed: float = 0.10          # m/s cruising in the open
     max_turn: float = 0.7            # rad/s while driving
     turn_in_place: float = 0.45      # rad/s when blocked
     robot_width: float = 0.40        # m, widest part of the body

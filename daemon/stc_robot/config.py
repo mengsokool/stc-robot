@@ -109,7 +109,7 @@ class RoamConfig:
     # "stationary" = stay put | "roam" = wander the area while showing posters.
     # The robot's settings in STC Link's dashboard can override this.
     mode: str = "stationary"
-    max_speed: float = 0.25        # m/s in the open (1.20 at most: the firmware's ceiling)
+    max_speed: float = 0.10        # m/s in the open (1.20 at most: the firmware's ceiling)
     robot_width: float = 0.40      # m, widest part of the body
     body_radius: float = 0.29      # m, LiDAR centre to the furthest corner of the body
     # The body as a box around the LiDAR centre (m): front, back, half the width.
